@@ -1,0 +1,265 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+priv fn model_surface(wires: bool, color: Color) needs { Backend } {
+    model_begin(if wires { RL_LINES } else { RL_TRIANGLES }, color)
+}
+
+priv fn sphere_vertex(v: Vector3) needs { Backend } {
+    rl_normal3f(v.x, v.y, v.z)
+    model_vertex(v)
+}
+
+priv fn sphere_next_slice(v: Vector3, s: f32, c: f32) -> Vector3 {
+    Vector3 { x: c * v.x - s * v.z, y: v.y, z: s * v.x + c * v.z }
+}
+
+// Rotate the two endpoints of one meridian segment around the y-axis, then
+// advance to the next ring. Only the two step angles need trigonometry.
+priv fn sphere_surface(center: Vector3, radius: f32, rings: i32, slices: i32, color: Color,
+    wires: bool) needs { Backend } {
+    if rings <= 0 || slices <= 0 { return }
+    let (sr, cr) = std.f32.sin_cos(DEG2RAD * (180.0 / rings.to_f32()))
+    let (ss, cs) = std.f32.sin_cos(DEG2RAD * (360.0 / slices.to_f32()))
+    let upper = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    let lower = Vector3 { x: sr, y: cr, z: 0.0 }
+    model_push_position(center)
+    rl_scalef(radius, radius, radius)
+    model_surface(wires, color)
+    for _ in 0..rings.to_u64() {
+        for _ in 0..slices.to_u64() {
+            let a = upper
+            let b = lower
+            upper = sphere_next_slice(upper, ss, cs)
+            lower = sphere_next_slice(lower, ss, cs)
+            if wires {
+                model_line(a, b)
+                model_line(a, upper)
+                model_line(a, lower)
+            } else {
+                sphere_vertex(a)
+                sphere_vertex(lower)
+                sphere_vertex(b)
+                sphere_vertex(a)
+                sphere_vertex(upper)
+                sphere_vertex(lower)
+            }
+        }
+        upper = lower
+        lower = Vector3 { x: cr * upper.x + sr * upper.y, y: -sr * upper.x + cr * upper.y, z: upper.z }
+    }
+    rl_end()
+    rl_pop_matrix()
+}
+
+pub fn draw_sphere(center_pos: Vector3, radius: f32, color: Color) needs { Backend } {
+    draw_sphere_ex(center_pos, radius, 16, 16, color)
+}
+
+pub fn draw_sphere_ex(center_pos: Vector3, radius: f32, rings: i32, slices: i32, color: Color) needs { Backend } {
+    sphere_surface(center_pos, radius, rings, slices, color, false)
+}
+
+pub fn draw_sphere_wires(center_pos: Vector3, radius: f32, rings: i32, slices: i32, color: Color) needs { Backend } {
+    sphere_surface(center_pos, radius, rings, slices, color, true)
+}
+
+priv fn cylinder_point(i: u64, step: f32, radius: f32, height: f32) -> Vector3 {
+    let (s, c) = std.f32.sin_cos(DEG2RAD * i.to_f32() * step)
+    Vector3 { x: s * radius, y: height, z: c * radius }
+}
+
+priv fn cylinder_surface(position: Vector3, top: f32, bottom: f32, height: f32,
+    sides: i32, color: Color, wires: bool) needs { Backend } {
+    let count = std.num.max(sides, 3).to_u64()
+    let step = 360.0 / count.to_f32()
+    let center = Vector3 { x: 0.0, y: height, z: 0.0 }
+    model_push_position(position)
+    model_surface(wires, color)
+    let base = cylinder_point(0, step, bottom, 0.0)
+    let rim = cylinder_point(0, step, top, height)
+    for i in 1..=count {
+        let next_base = cylinder_point(i, step, bottom, 0.0)
+        let next_rim = cylinder_point(i, step, top, height)
+        if wires {
+            model_outline(base, next_base, next_rim, rim)
+        } else if top > 0.0 {
+            model_triangle(base, next_base, next_rim)
+            model_triangle(rim, base, next_rim)
+        } else {
+            model_triangle(center, base, next_base)
+        }
+        base = next_base
+        rim = next_rim
+    }
+    if !wires {
+        if top > 0.0 {
+            rim = cylinder_point(0, step, top, height)
+            for i in 1..=count {
+                let next = cylinder_point(i, step, top, height)
+                model_triangle(center, rim, next)
+                rim = next
+            }
+        }
+        base = cylinder_point(0, step, bottom, 0.0)
+        for i in 1..=count {
+            let next = cylinder_point(i, step, bottom, 0.0)
+            model_triangle(vector3_zero(), next, base)
+            base = next
+        }
+    }
+    rl_end()
+    rl_pop_matrix()
+}
+
+pub fn draw_cylinder(position: Vector3, radius_top: f32, radius_bottom: f32, height: f32,
+    sides: i32, color: Color) needs { Backend } {
+    cylinder_surface(position, radius_top, radius_bottom, height, sides, color, false)
+}
+
+pub fn draw_cylinder_wires(position: Vector3, radius_top: f32, radius_bottom: f32, height: f32,
+    sides: i32, color: Color) needs { Backend } {
+    cylinder_surface(position, radius_top, radius_bottom, height, sides, color, true)
+}
+
+// An orthonormal frame shared by the two ends of an oriented solid.
+@derive(Copy)
+priv struct CylinderFrame {
+    axis: Vector3
+    radial: Vector3
+    tangent: Vector3
+}
+
+priv fn cylinder_frame(direction: Vector3) -> CylinderFrame {
+    let radial = vector3_normalize(vector3_perpendicular(direction))
+    CylinderFrame {
+        axis: vector3_normalize(direction)
+        radial: radial
+        tangent: vector3_normalize(vector3_cross_product(radial, direction))
+    }
+}
+
+priv fn rim_point(frame: CylinderFrame, center: Vector3, radius: f32, s: f32, c: f32) -> Vector3 {
+    let point = vector3_add(center, vector3_scale(frame.radial, s * radius))
+    vector3_add(point, vector3_scale(frame.tangent, c * radius))
+}
+
+priv fn cylinder_band(start: Vector3, end: Vector3, r1: f32, r2: f32, count: u64,
+    frame: CylinderFrame, wires: bool, capped: bool) needs { Backend } {
+    let step = (2.0 * PI) / count.to_f32()
+    let a = rim_point(frame, start, r1, 0.0, 1.0)
+    let c = rim_point(frame, end, r2, 0.0, 1.0)
+    for i in 1..=count {
+        let (sine, cosine) = std.f32.sin_cos(i.to_f32() * step)
+        let b = rim_point(frame, start, r1, sine, cosine)
+        let d = rim_point(frame, end, r2, sine, cosine)
+        if wires {
+            if capped {
+                model_line(a, b)
+                model_line(a, c)
+                model_line(c, d)
+            } else {
+                // Both rims are already drawn by the capsule hemispheres.
+                model_line(a, c)
+                model_line(b, d)
+                model_line(b, c)
+            }
+        } else {
+            if capped && r1 > 0.0 { model_triangle(start, b, a) }
+            model_triangle(a, b, c)
+            model_triangle(b, d, c)
+            if capped && r2 > 0.0 { model_triangle(end, c, d) }
+        }
+        a = b
+        c = d
+    }
+}
+
+priv fn oriented_cylinder(start: Vector3, end: Vector3, r1: f32, r2: f32, sides: i32,
+    color: Color, wires: bool) needs { Backend } {
+    let direction = vector3_subtract(end, start)
+    if direction.x == 0.0 && direction.y == 0.0 && direction.z == 0.0 { return }
+    let count = std.num.max(sides, 3).to_u64()
+    let frame = cylinder_frame(direction)
+    model_surface(wires, color)
+    cylinder_band(start, end, r1, r2, count, frame, wires, true)
+    rl_end()
+}
+
+pub fn draw_cylinder_ex(start_pos: Vector3, end_pos: Vector3, start_radius: f32, end_radius: f32,
+    sides: i32, color: Color) needs { Backend } {
+    oriented_cylinder(start_pos, end_pos, start_radius, end_radius, sides, color, false)
+}
+
+pub fn draw_cylinder_wires_ex(start_pos: Vector3, end_pos: Vector3, start_radius: f32, end_radius: f32,
+    slices: i32, color: Color) needs { Backend } {
+    oriented_cylinder(start_pos, end_pos, start_radius, end_radius, slices, color, true)
+}
+
+priv fn hemisphere_point(frame: CylinderFrame, center: Vector3, radius: f32, ring_sin: f32,
+    ring_cos: f32, slice_sin: f32, slice_cos: f32) -> Vector3 {
+    let polar = vector3_scale(frame.axis, ring_sin)
+    let radial = vector3_scale(frame.radial, slice_sin * ring_cos)
+    let tangent = vector3_scale(frame.tangent, slice_cos * ring_cos)
+    let direction = vector3_add(vector3_add(polar, radial), tangent)
+    vector3_add(center, vector3_scale(direction, radius))
+}
+
+priv fn hemisphere(center: Vector3, frame: CylinderFrame, radius: f32, rings: u64,
+    slices: u64, wires: bool, reverse: bool) needs { Backend } {
+    let ring_step = PI * 0.5 / rings.to_f32()
+    let slice_step = (2.0 * PI) / slices.to_f32()
+    for i in 0..rings {
+        let (s0, c0) = std.f32.sin_cos(ring_step * i.to_f32())
+        let (s1, c1) = std.f32.sin_cos(ring_step * (i + 1).to_f32())
+        let a = hemisphere_point(frame, center, radius, s0, c0, 0.0, 1.0)
+        let c = hemisphere_point(frame, center, radius, s1, c1, 0.0, 1.0)
+        for j in 1..=slices {
+            let (sine, cosine) = std.f32.sin_cos(slice_step * j.to_f32())
+            let b = hemisphere_point(frame, center, radius, s0, c0, sine, cosine)
+            let d = hemisphere_point(frame, center, radius, s1, c1, sine, cosine)
+            if wires {
+                model_line(a, b)
+                model_line(b, c)
+                model_line(a, c)
+                model_line(b, d)
+                model_line(c, d)
+            } else if reverse {
+                model_triangle(a, c, b)
+                model_triangle(b, c, d)
+            } else {
+                model_triangle(a, b, c)
+                model_triangle(b, d, c)
+            }
+            a = b
+            c = d
+        }
+    }
+}
+
+priv fn capsule_surface(start: Vector3, end: Vector3, radius: f32, rings: i32,
+    slices: i32, color: Color, wires: bool) needs { Backend } {
+    let rows = std.num.max(rings, 1).to_u64()
+    let count = std.num.max(slices, 3).to_u64()
+    let direction = vector3_subtract(end, start)
+    let sphere = direction.x == 0.0 && direction.y == 0.0 && direction.z == 0.0
+    if sphere { direction = Vector3 { x: 0.0, y: 1.0, z: 0.0 } }
+    let frame = cylinder_frame(direction)
+    model_surface(wires, color)
+    hemisphere(end, frame, radius, rows, count, wires, false)
+    frame.axis = vector3_negate(frame.axis)
+    hemisphere(start, frame, radius, rows, count, wires, true)
+    if !sphere { cylinder_band(start, end, radius, radius, count, frame, wires, false) }
+    rl_end()
+}
+
+/// The endpoints are the two hemisphere centers. Coincident endpoints form a sphere.
+pub fn draw_capsule(start_pos: Vector3, end_pos: Vector3, radius: f32, rings: i32,
+    slices: i32, color: Color) needs { Backend } {
+    capsule_surface(start_pos, end_pos, radius, rings, slices, color, false)
+}
+
+pub fn draw_capsule_wires(start_pos: Vector3, end_pos: Vector3, radius: f32, rings: i32,
+    slices: i32, color: Color) needs { Backend } {
+    capsule_surface(start_pos, end_pos, radius, rings, slices, color, true)
+}

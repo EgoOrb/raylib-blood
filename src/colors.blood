@@ -1,0 +1,172 @@
+// Adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+pub fn color_is_equal(left: Color, right: Color) -> bool {
+    left.r == right.r && left.g == right.g && left.b == right.b && left.a == right.a
+}
+
+pub fn fade(color: Color, alpha: f32) -> Color {
+    color_alpha(color, alpha)
+}
+
+pub fn color_to_int(color: Color) -> i32 {
+    ((color.r.to_u32() << 24) | (color.g.to_u32() << 16) |
+        (color.b.to_u32() << 8) | color.a.to_u32()).to_i32()
+}
+
+pub fn get_color(hex_value: u32) -> Color {
+    Color {
+        r: (hex_value >> 24).to_u8()
+        g: (hex_value >> 16).to_u8()
+        b: (hex_value >> 8).to_u8()
+        a: hex_value.to_u8()
+    }
+}
+
+pub fn color_normalize(color: Color) -> Vector4 {
+    Vector4 {
+        x: color.r.to_f32()/255.0
+        y: color.g.to_f32()/255.0
+        z: color.b.to_f32()/255.0
+        w: color.a.to_f32()/255.0
+    }
+}
+
+priv fn color_byte(value: f32) -> u8 {
+    std.f32.clamp(value, 0.0, 255.0).to_u8()
+}
+
+pub fn color_from_normalized(normalized: Vector4) -> Color {
+    Color {
+        r: color_byte(normalized.x*255.0)
+        g: color_byte(normalized.y*255.0)
+        b: color_byte(normalized.z*255.0)
+        a: color_byte(normalized.w*255.0)
+    }
+}
+
+/// Hue in degrees, saturation and value in [0, 1].
+pub fn color_to_hsv(color: Color) -> Vector3 {
+    let c = color_normalize(color)
+    let low = std.f32.min(c.x, std.f32.min(c.y, c.z))
+    let high = std.f32.max(c.x, std.f32.max(c.y, c.z))
+    let delta = high - low
+    if delta < 0.00001 { return Vector3 { x: 0.0, y: 0.0, z: high } }
+    let h = if c.x >= high {
+        (c.y - c.z)/delta
+    } else if c.y >= high {
+        2.0 + (c.z - c.x)/delta
+    } else {
+        4.0 + (c.x - c.y)/delta
+    }
+    h *= 60.0
+    if h < 0.0 { h += 360.0 }
+    Vector3 { x: h, y: delta/high, z: high }
+}
+
+priv fn hsv_channel(offset: f32, hue: f32, saturation: f32, value: f32) -> u8 {
+    let sector = offset + hue/60.0
+    let k = sector - 6.0*std.f32.trunc(sector/6.0)
+    let t = std.f32.clamp(std.f32.min(4.0 - k, k), 0.0, 1.0)
+    color_byte((value - value*saturation*t)*255.0 + 0.5)
+}
+
+pub fn color_from_hsv(hue: f32, saturation: f32, value: f32) -> Color {
+    Color {
+        r: hsv_channel(5.0, hue, saturation, value)
+        g: hsv_channel(3.0, hue, saturation, value)
+        b: hsv_channel(1.0, hue, saturation, value)
+        a: 255
+    }
+}
+
+priv fn tint_channel(c: u8, tint: u8) -> u8 {
+    (c.to_u32()*tint.to_u32()/255).to_u8()
+}
+
+pub fn color_tint(color: Color, tint: Color) -> Color {
+    Color {
+        r: tint_channel(color.r, tint.r)
+        g: tint_channel(color.g, tint.g)
+        b: tint_channel(color.b, tint.b)
+        a: tint_channel(color.a, tint.a)
+    }
+}
+
+priv fn brighten_channel(c: u8, factor: f32) -> u8 {
+    let v = c.to_f32()
+    if factor < 0.0 { (v*(1.0 + factor)).to_u8() }
+    else { ((255.0 - v)*factor + v).to_u8() }
+}
+
+pub fn color_brightness(color: Color, factor: f32) -> Color {
+    let t = std.f32.clamp(factor, -1.0, 1.0)
+    Color {
+        r: brighten_channel(color.r, t)
+        g: brighten_channel(color.g, t)
+        b: brighten_channel(color.b, t)
+        a: color.a
+    }
+}
+
+priv fn contrast_channel(c: u8, gain: f32) -> u8 {
+    color_byte(((c.to_f32()/255.0 - 0.5)*gain + 0.5)*255.0)
+}
+
+pub fn color_contrast(color: Color, contrast: f32) -> Color {
+    let t = 1.0 + std.f32.clamp(contrast, -1.0, 1.0)
+    Color {
+        r: contrast_channel(color.r, t*t)
+        g: contrast_channel(color.g, t*t)
+        b: contrast_channel(color.b, t*t)
+        a: color.a
+    }
+}
+
+pub fn color_alpha(color: Color, alpha: f32) -> Color {
+    Color { r: color.r, g: color.g, b: color.b, a: color_byte(alpha*255.0) }
+}
+
+// The integer blend path uses (tint + 1)/256 instead of tint/255.
+priv fn blend_tint(c: u8, tint: u8) -> u8 {
+    ((c.to_u32()*(tint.to_u32() + 1)) >> 8).to_u8()
+}
+
+priv fn blend_channel(dst: u8, src: u8, back: u32, front: u32, alpha: u32) -> u8 {
+    (((src.to_u32()*front + dst.to_u32()*back)/alpha) >> 8).to_u8()
+}
+
+pub fn color_alpha_blend(dst: Color, src: Color, tint: Color) -> Color {
+    let c = Color {
+        r: blend_tint(src.r, tint.r)
+        g: blend_tint(src.g, tint.g)
+        b: blend_tint(src.b, tint.b)
+        a: blend_tint(src.a, tint.a)
+    }
+    if c.a == 0 { return dst }
+    if c.a == 255 { return c }
+    let weight = c.a.to_u32() + 1
+    let front = weight*256
+    let back = dst.a.to_u32()*(256 - weight)
+    let alpha = (front + back) >> 8
+    Color {
+        r: blend_channel(dst.r, c.r, back, front, alpha)
+        g: blend_channel(dst.g, c.g, back, front, alpha)
+        b: blend_channel(dst.b, c.b, back, front, alpha)
+        a: alpha.to_u8()
+    }
+}
+
+priv fn lerp_channel(a: u8, b: u8, t: f32) -> u8 {
+    ((1.0 - t)*a.to_f32() + t*b.to_f32()).to_u8()
+}
+
+pub fn color_lerp(color1: Color, color2: Color, factor: f32) -> Color {
+    let t = std.f32.clamp(factor, 0.0, 1.0)
+    Color {
+        r: lerp_channel(color1.r, color2.r, t)
+        g: lerp_channel(color1.g, color2.g, t)
+        b: lerp_channel(color1.b, color2.b, t)
+        a: lerp_channel(color1.a, color2.a, t)
+    }
+}

@@ -1,0 +1,223 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+// Match the selected OpenGL 3.3 backend with GPU skinning enabled.
+priv const MODEL_MAP_COUNT: u64 = 12
+priv const MESH_BUFFER_COUNT: u64 = 9
+
+/// CPU vertex attributes. An empty optional channel uses the default value.
+/// Positions and normals use XYZ, texture coordinates use UV and colors use RGBA.
+pub struct MeshData {
+    pub vertices: Vec<f32> = []
+    pub texcoords: Vec<f32> = []
+    pub texcoords2: Vec<f32> = []
+    pub normals: Vec<f32> = []
+    pub tangents: Vec<f32> = []
+    pub colors: Vec<u8> = []
+    pub indices: Vec<u16> = []
+    pub bone_indices: Vec<u8> = []
+    pub bone_weights: Vec<f32> = []
+}
+
+/// Owns the CPU data and any GPU vertex array and buffers created by upload_mesh.
+pub linear struct Mesh {
+    priv data: MeshData = MeshData {}
+    priv vertex_count: i32 = 0
+    priv triangle_count: i32 = 0
+    priv anim_vertices: Vec<f32> = []
+    priv anim_normals: Vec<f32> = []
+    priv vao_id: u32 = 0
+    priv vbo_id: [u32; 9] = [0; 9]
+}
+
+pub linear struct Material {
+    priv shader: Shader
+    priv maps: [MaterialMap; 12]
+    priv params: [f32; 4]
+    priv owned_textures: Vec<OwnedTexture>
+}
+
+pub struct ModelSkeleton {
+    priv bones: Vec<BoneInfo> = []
+    priv bind_pose: Vec<Transform> = []
+}
+
+pub linear struct Model {
+    priv transform: Matrix
+    priv meshes: Vec<Mesh>
+    priv materials: Vec<Material>
+    priv mesh_material: Vec<i32> = []
+    priv skeleton: ModelSkeleton = ModelSkeleton {}
+    priv current_pose: Vec<Transform> = []
+    priv bone_matrices: Vec<Matrix> = []
+}
+
+pub struct ModelAnimation {
+    priv name: [u8; 32] = [0; 32]
+    priv bone_count: u32 = 0
+    priv keyframe_count: i32 = 0
+    priv keyframe_poses: Vec<Transform> = []
+}
+
+priv fn empty_model() -> Model {
+    Model { transform: matrix_identity(), meshes: Vec.new_linear<Mesh>(), materials: Vec.new_linear<Material>() }
+}
+
+pub fn model_meshes(model: Model) -> [Mesh] { model.meshes.view_of() }
+pub fn model_materials(model: Model) -> [Material] { model.materials.view_of() }
+pub fn model_transform_matrix(model: Model) -> Matrix { model.transform }
+pub fn set_model_transform(mut model: Model, transform: Matrix) { model.transform = transform }
+pub fn model_bones(model: Model) -> [BoneInfo] { model.skeleton.bones.view_of() }
+pub fn model_bind_pose(model: Model) -> [Transform] { model.skeleton.bind_pose.view_of() }
+pub fn model_current_pose(model: Model) -> [Transform] { model.current_pose.view_of() }
+pub fn model_bone_matrices(model: Model) -> [Matrix] { model.bone_matrices.view_of() }
+pub fn model_material_indices(model: Model) -> [i32] { model.mesh_material.view_of() }
+pub fn material_maps(material: Material) -> [MaterialMap] { material.maps }
+pub fn material_shader(material: Material) -> Shader { material.shader }
+pub fn set_material_shader(mut material: Material, shader: Shader) { material.shader = shader }
+pub fn set_material_map(mut material: Material, map_type: i32, map: MaterialMap) {
+    if map_type >= 0 && map_type.to_u64() < MODEL_MAP_COUNT { material.maps[map_type.to_u64()] = map }
+}
+
+pub fn set_model_material_map(mut model: Model, index: u64, map_type: i32, map: MaterialMap) {
+    if index < model.materials.len() { set_material_map(mut model.materials[index], map_type, map) }
+}
+
+pub fn set_model_material_shader(mut model: Model, index: u64, shader: Shader) {
+    if index < model.materials.len() { set_material_shader(mut model.materials[index], shader) }
+}
+
+/// Transfer the mesh storage to a model with a default material. Unload the model once.
+pub fn load_model_from_mesh(move mesh: Mesh) -> Model needs { Backend } {
+    let model = empty_model()
+    model.meshes.push_linear(move mesh)
+    model.materials.push_linear(load_material_default())
+    model.mesh_material.push(0)
+    model
+}
+
+pub fn is_model_valid(model: Model) -> bool {
+    if model.meshes.len() == 0 || model.materials.len() == 0 ||
+        model.mesh_material.len() != model.meshes.len() { return false }
+    for i in 0..model.meshes.len() {
+        let mesh = model.meshes[i]
+        let material = model.mesh_material[i]
+        if material < 0 || material.to_u64() >= model.materials.len() { return false }
+        if mesh.vertex_count <= 0 || mesh.vbo_id[0] == 0 { return false }
+        if !mesh.data.texcoords.is_empty() && mesh.vbo_id[1] == 0 { return false }
+        if !mesh.data.normals.is_empty() && mesh.vbo_id[2] == 0 { return false }
+        if !mesh.data.colors.is_empty() && mesh.vbo_id[3] == 0 { return false }
+        if !mesh.data.tangents.is_empty() && mesh.vbo_id[4] == 0 { return false }
+        if !mesh.data.texcoords2.is_empty() && mesh.vbo_id[5] == 0 { return false }
+        if !mesh.data.indices.is_empty() && mesh.vbo_id[6] == 0 { return false }
+        if !mesh.data.bone_indices.is_empty() && mesh.vbo_id[7] == 0 { return false }
+        if !mesh.data.bone_weights.is_empty() && mesh.vbo_id[8] == 0 { return false }
+    }
+    true
+}
+
+/// Transfer a material to the model. The new index can be assigned to any mesh.
+pub fn add_model_material(mut model: Model, move material: Material) -> i32 {
+    let index = model.materials.len().to_i32()
+    model.materials.push_linear(move material)
+    index
+}
+
+pub fn unload_model(move model: Model) needs { Backend } {
+    let Model { meshes, materials, .. } = move model
+    Vec.drain_with(move meshes) { move mesh => unload_mesh(move mesh) }
+    Vec.drain_with(move materials) { move material => unload_material(move material) }
+}
+
+pub fn load_material_default() -> Material needs { Backend } {
+    let id = rl_get_shader_id_default()
+    let locs: [i32; 32] = if id == 0 { [-1; 32] } else { rl_get_shader_locs_default() }
+    let empty = MaterialMap { texture: empty_texture(), color: BLANK, value: 0.0 }
+    let maps: [MaterialMap; 12] = [empty; 12]
+    maps[MATERIAL_MAP_DIFFUSE.to_u64()].texture = Texture {
+        id: rl_get_texture_id_default(), width: 1, height: 1, mipmaps: 1, format: PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+    }
+    maps[MATERIAL_MAP_DIFFUSE.to_u64()].color = WHITE
+    maps[MATERIAL_MAP_SPECULAR.to_u64()].color = WHITE
+    Material { shader: Shader { id, locs }, maps, params: [0.0; 4], owned_textures: Vec.new_linear<OwnedTexture>() }
+}
+
+pub fn is_material_valid(material: Material) -> bool { material.shader.id != 0 }
+
+/// Release textures loaded with this material. Descriptors assigned by the
+/// caller and the default shader and texture remain owned by their providers.
+pub fn unload_material(move material: Material) needs { Backend } {
+    let Material { owned_textures, .. } = move material
+    Vec.drain_with(move owned_textures) { move owner => unload_texture(move owner) }
+}
+
+pub fn unload_materials(move materials: Vec<Material>) needs { Backend } {
+    Vec.drain_with(move materials) { move material => unload_material(move material) }
+}
+
+/// Borrow a texture descriptor. Keep its owner live while drawing with this material.
+pub fn set_material_texture(mut material: Material, map_type: i32, texture: Texture) {
+    if map_type < 0 || map_type.to_u64() >= MODEL_MAP_COUNT { return }
+    material.maps[map_type.to_u64()].texture = texture
+}
+
+/// Transfer texture ownership to the material. The material keeps its loaded
+/// textures alive through later map replacements and releases each one once.
+pub fn own_material_texture(mut material: Material, map_type: i32, move owner: OwnedTexture) needs { Backend } {
+    if map_type < 0 || map_type.to_u64() >= MODEL_MAP_COUNT {
+        unload_texture(move owner)
+        return
+    }
+    material.maps[map_type.to_u64()].texture = owner.texture
+    material.owned_textures.push_linear(move owner)
+}
+
+pub fn set_model_mesh_material(mut model: Model, mesh_id: i32, material_id: i32) {
+    if mesh_id < 0 || mesh_id.to_u64() >= model.mesh_material.len() { return }
+    if material_id < 0 || material_id.to_u64() >= model.materials.len() { return }
+    model.mesh_material[mesh_id.to_u64()] = material_id
+}
+
+priv fn mesh_vec3(data: [f32], index: u64) -> Vector3 {
+    let i = index * 3
+    Vector3 { x: data[i], y: data[i + 1], z: data[i + 2] }
+}
+
+priv fn mesh_write_vec3(mut data: [f32], index: u64, v: Vector3) {
+    let i = index * 3
+    data[i] = v.x
+    data[i + 1] = v.y
+    data[i + 2] = v.z
+}
+
+pub fn get_mesh_bounding_box(mesh: Mesh) -> BoundingBox {
+    if mesh.data.vertices.is_empty() || mesh.vertex_count <= 0 {
+        return BoundingBox { min: vector3_zero(), max: vector3_zero() }
+    }
+    let low = mesh_vec3(mesh.data.vertices, 0)
+    let high = low
+    for i in 1..mesh.vertex_count.to_u64() {
+        let p = mesh_vec3(mesh.data.vertices, i)
+        low = vector3_min(low, p)
+        high = vector3_max(high, p)
+    }
+    BoundingBox { min: low, max: high }
+}
+
+/// As in raylib, transform the two opposite corners after combining all mesh bounds.
+/// For rotated models transform all eight corners separately to enclose the rotation.
+pub fn get_model_bounding_box(model: Model) -> BoundingBox {
+    let bounds = BoundingBox { min: vector3_zero(), max: vector3_zero() }
+    if model.meshes.len() > 0 {
+        bounds = get_mesh_bounding_box(model.meshes[0])
+        for i in 1..model.meshes.len() {
+            let next = get_mesh_bounding_box(model.meshes[i])
+            bounds.min = vector3_min(bounds.min, next.min)
+            bounds.max = vector3_max(bounds.max, next.max)
+        }
+    }
+    BoundingBox {
+        min: vector3_transform(bounds.min, model.transform)
+        max: vector3_transform(bounds.max, model.transform)
+    }
+}

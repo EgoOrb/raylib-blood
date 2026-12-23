@@ -1,0 +1,131 @@
+// Procedural images adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+priv fn generate_rgba(width: i32, height: i32, sample: (i32, i32) -> Color) -> Image {
+    let out = allocate_image(width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if out.data.is_empty() { return out }
+    for y in 0..height {
+        for x in 0..width {
+            write_color(mut out, y*width + x, sample(x, y))
+        }
+    }
+    out
+}
+
+pub fn gen_image_color(width: i32, height: i32, color: Color) -> Image {
+    generate_rgba(width, height) { _, _ => color }
+}
+
+pub fn gen_image_checked(width: i32, height: i32, checks_x: i32, checks_y: i32, col1: Color, col2: Color) -> Image {
+    if checks_x <= 0 || checks_y <= 0 { return empty_image() }
+    generate_rgba(width, height) { x, y =>
+        if (x/checks_x + y/checks_y)%2 == 0 { col1 } else { col2 }
+    }
+}
+
+pub fn gen_image_gradient_linear(width: i32, height: i32, direction: i32, start: Color, end: Color) -> Image {
+    // raylib uses this approximation here. Using PI changes edge pixels at 90-degree intervals.
+    let angle = (90.0 - direction.to_f32())/180.0*3.14159
+    let dx = std.f32.cos(angle)
+    let dy = std.f32.sin(angle)
+    let offset = 0.5 - dx*width.to_f32()/2.0 - dy*height.to_f32()/2.0
+    let span = if (dx < 0.0) == (dy < 0.0) { offset.abs() } else { (offset + width.to_f32()*dx).abs() }
+    generate_rgba(width, height) { x, y =>
+        let t = if span == 0.0 { 0.0 } else { (offset + (x.to_f32()*dx + y.to_f32()*dy))/span }
+        color_lerp(start, end, t/2.0 + 0.5)
+    }
+}
+
+priv fn gradient_weight(distance: f32, radius: f32, density: f32) -> f32 {
+    if density == 1.0 {
+        if distance <= radius { 0.0 } else { 1.0 }
+    } else {
+        (distance - radius*density)/(radius*(1.0 - density))
+    }
+}
+
+pub fn gen_image_gradient_radial(width: i32, height: i32, density: f32, inner: Color, outer: Color) -> Image {
+    let cx = width.to_f32()/2.0
+    let cy = height.to_f32()/2.0
+    let radius = std.f32.min(cx, cy)
+    generate_rgba(width, height) { x, y =>
+        let d = std.f32.hypot(x.to_f32() - cx, y.to_f32() - cy)
+        color_lerp(inner, outer, gradient_weight(d, radius, density))
+    }
+}
+
+pub fn gen_image_gradient_square(width: i32, height: i32, density: f32, inner: Color, outer: Color) -> Image {
+    let cx = width.to_f32()/2.0
+    let cy = height.to_f32()/2.0
+    generate_rgba(width, height) { x, y =>
+        let d = std.f32.max((x.to_f32() - cx).abs()/cx, (y.to_f32() - cy).abs()/cy)
+        color_lerp(inner, outer, gradient_weight(d, 1.0, density))
+    }
+}
+
+pub fn gen_image_white_noise(width: i32, height: i32, factor: f32) -> Image needs { Backend } {
+    let out = allocate_image(width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if out.data.is_empty() { return out }
+    let cutoff = (factor*100.0).to_i32_sat()
+    for i in 0..(width*height) {
+        write_color(mut out, i, if get_random_value(0, 99) < cutoff { WHITE } else { BLACK })
+    }
+    out
+}
+
+pub fn gen_image_cellular(width: i32, height: i32, tile_size: i32) -> Image needs { Backend } {
+    if tile_size <= 0 || get_pixel_data_size(width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) == 0 { return empty_image() }
+    let cols = width/tile_size
+    let rows = height/tile_size
+    let seeds: Vec<Vector2> = Vec.with_capacity((cols*rows).to_u64())
+    for row in 0..rows {
+        for col in 0..cols {
+            let y = row*tile_size + get_random_value(0, tile_size - 1)
+            let x = col*tile_size + get_random_value(0, tile_size - 1)
+            seeds.push(Vector2 { x: x.to_f32(), y: y.to_f32() })
+        }
+    }
+    generate_rgba(width, height) { x, y =>
+        let min_dist: f32 = 65536.0
+        let col = x/tile_size
+        let row = y/tile_size
+        for j in std.num.max(row - 1, 0)..std.num.min(rows, row + 2) {
+            for i in std.num.max(col - 1, 0)..std.num.min(cols, col + 2) {
+                let s = seeds[(j*cols + i).to_u64()]
+                let distance = std.f64.hypot(x.to_f64() - s.x.to_f64(), y.to_f64() - s.y.to_f64())
+                min_dist = std.f32.min(min_dist, distance.to_f32())
+            }
+        }
+        gray_color(color_byte(min_dist*256.0/tile_size.to_f32()), 255)
+    }
+}
+
+/// Copy the UTF-8 bytes to an 8-bit grayscale image, padding with zero.
+pub fn gen_image_text(width: i32, height: i32, text: str) -> Image {
+    let out = allocate_image(width, height, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE)
+    if out.data.is_empty() { return out }
+    let end = std.bytes.find_byte(text, 0, text.len(), 0)
+    for i in 0..(width*height).to_u64() {
+        out.data[i] = if i < end { text.byte(i) } else { 0 }
+    }
+    out
+}
+
+/// Sample six octaves of stb Perlin noise with aspect-ratio compensation.
+pub fn gen_image_perlin_noise(width: i32, height: i32, offset_x: i32, offset_y: i32, scale: f32) -> Image needs { Backend } {
+    let out = allocate_image(width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if out.data.is_empty() { return out }
+    let aspect = width.to_f32()/height.to_f32()
+    for y in 0..height {
+        let ny = (y.to_i64() + offset_y.to_i64()).to_f32()*(scale/height.to_f32())
+        if width <= height { ny /= aspect }
+        for x in 0..width {
+            let nx = (x.to_i64() + offset_x.to_i64()).to_f32()*(scale/width.to_f32())
+            if width > height { nx *= aspect }
+            let p = Backend.fbm(nx, ny, 1.0, 2.0, 0.5, 6)
+            let shade = color_byte((p + 1.0)/2.0*255.0)
+            write_color(mut out, y*width + x, gray_color(shade, 255))
+        }
+    }
+    out
+}

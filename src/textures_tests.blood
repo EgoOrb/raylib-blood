@@ -1,0 +1,100 @@
+namespace raylib
+
+test "texture validation checks storage and both render target attachments" {
+    let texture = Texture { id: 1, width: 128, height: 64, mipmaps: 1, format: PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+    let depth = Texture { id: 2, format: 19, ..texture }
+    assert is_texture_valid(texture)
+    assert !is_texture_valid(Texture { mipmaps: 0, ..texture })
+    assert !is_texture_valid(Texture { width: 0, ..texture })
+    let target = RenderTexture { id: 3, texture, depth }
+    assert is_render_texture_valid(target)
+    assert texture_id(render_texture_color(target)) == 1
+    assert texture_id(render_texture_depth(target)) == 2
+    let bad = RenderTexture { id: 3, texture, depth: empty_texture() }
+    assert !is_render_texture_valid(bad)
+    // These synthetic descriptors have no GL context to release.
+    let RenderTexture { .. } = move target
+    let RenderTexture { .. } = move bad
+}
+
+test "negative texture extents reverse UVs and undersized patches share the border space" {
+    let texture = Texture { id: 1, width: 128, height: 64, mipmaps: 1, format: PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+    let uv = texture_uv(texture, Rectangle { x: 32.0, y: 16.0, width: -64.0, height: -16.0 })
+    assert uv.left == 0.75 && uv.right == 0.25
+    assert uv.top == 0.5 && uv.bottom == 0.25
+    let patch = patch_axis(0.0, 32.0, 64.0, 8.0, 4, 12, true)
+    assert !patch.middle && patch.position[1] == 2.0 && patch.position[2] == 2.0
+    assert patch.uv[1] == 0.03125 && patch.uv[2] == 0.40625
+}
+
+test "cubemap atlas order and mip packing preserve raw pixels" {
+    provide { Backend } {
+        assert cubemap_layout(18, 3) == CUBEMAP_LAYOUT_LINE_HORIZONTAL
+        assert cubemap_layout(3, 18) == CUBEMAP_LAYOUT_LINE_VERTICAL
+        assert cubemap_layout(6, 8) == CUBEMAP_LAYOUT_CROSS_THREE_BY_FOUR
+        assert cubemap_layout(8, 6) == CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE
+        assert cubemap_layout(8, 4) == CUBEMAP_LAYOUT_PANORAMA
+        assert cubemap_layout(8, 8) == CUBEMAP_LAYOUT_AUTO_DETECT
+        let image = Image { width: 8, height: 6, format: PIXELFORMAT_UNCOMPRESSED_GRAYSCALE,
+                            mipmaps: 2, data: [] }
+        for i in 0..60 { image.data.push(i.to_u8()) }
+        let packed = cubemap_pack(image, CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE, 2)
+        assert is_image_valid(packed) && packed.mipmaps == 2 && packed.height == 12
+        let starts: [u8; 6] = [20, 16, 2, 34, 18, 22]
+        let mips: [u8; 6] = [54, 52, 49, 57, 53, 55]
+        for face in 0..6 {
+            assert packed.data[4*face] == starts[face]
+            assert packed.data[4*face + 3] == starts[face] + 9
+            assert packed.data[24 + face] == mips[face]
+        }
+    }
+}
+
+test "panorama projection reads the six axes from a 2:1 image" {
+    provide { Backend } {
+        let image = allocate_image(4, 2, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE)
+        assert !image.data.is_empty()
+        for i in 0..8 { image.data[i] = i.to_u8() }
+        let faces = cubemap_panorama(image, 1)
+        assert is_image_valid(faces)
+        assert get_image_color(faces, 0, 0).r == 7
+        assert get_image_color(faces, 0, 1).r == 5
+        assert get_image_color(faces, 0, 2).r < 4
+        assert get_image_color(faces, 0, 3).r >= 4
+        assert get_image_color(faces, 0, 4).r == 6
+        assert get_image_color(faces, 0, 5).r == 4
+    }
+}
+
+test "invalid render target dimensions avoid GPU allocation" {
+    provide { Backend } {
+        let target = load_render_texture_ex(2147483647, 4, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+        assert !is_render_texture_valid(target)
+        unload_render_texture(move target)
+    }
+}
+
+test "failed uploads have a single consumable owner and an invalid descriptor" {
+    provide { Backend } {
+        let image = empty_image()
+        let owner = load_texture_from_image(image)
+        assert !is_texture_valid(texture_view(owner))
+        gen_texture_mipmaps(mut owner)
+        assert texture_id(texture_view(owner)) == 0
+        unload_texture(move owner)
+        let cube = load_texture_cubemap(image, CUBEMAP_LAYOUT_AUTO_DETECT)
+        assert !is_texture_valid(texture_view(cube))
+        unload_texture(move cube)
+    }
+}
+
+test "cubemap rejects short face storage and non-row-addressable compression" {
+    provide { Backend } {
+        let short = Image { width: 6, height: 1, mipmaps: 1, format: PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, data: [1, 2, 3] }
+        assert !is_image_valid(cubemap_pack(short, CUBEMAP_LAYOUT_LINE_HORIZONTAL, 1))
+        let data = Vec.zeroed_u8(192)
+        let pvrt = image_from_bytes(move data, 48, 8, PIXELFORMAT_COMPRESSED_PVRT_RGBA, 1)
+        assert is_image_valid(pvrt)
+        assert !is_image_valid(cubemap_pack(pvrt, CUBEMAP_LAYOUT_LINE_HORIZONTAL, 8))
+    }
+}

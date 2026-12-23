@@ -1,0 +1,525 @@
+// Ported from raymath.h (raylib 6.5-dev, zlib license).
+namespace raylib
+
+pub fn vector2_zero() -> Vector2 {
+    Vector2 { x: 0.0, y: 0.0 }
+}
+
+pub fn vector2_one() -> Vector2 {
+    Vector2 { x: 1.0, y: 1.0 }
+}
+
+pub fn vector2_add(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+pub fn vector2_add_value(v: Vector2, s: f32) -> Vector2 {
+    Vector2 { x: v.x + s, y: v.y + s }
+}
+
+pub fn vector2_subtract(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: a.x - b.x, y: a.y - b.y }
+}
+
+pub fn vector2_subtract_value(v: Vector2, s: f32) -> Vector2 {
+    Vector2 { x: v.x - s, y: v.y - s }
+}
+
+pub fn vector2_scale(v: Vector2, s: f32) -> Vector2 {
+    Vector2 { x: v.x * s, y: v.y * s }
+}
+
+pub fn vector2_multiply(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: a.x * b.x, y: a.y * b.y }
+}
+
+pub fn vector2_negate(v: Vector2) -> Vector2 {
+    Vector2 { x: -v.x, y: -v.y }
+}
+
+pub fn vector2_divide(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: a.x / b.x, y: a.y / b.y }
+}
+
+pub fn vector2_invert(v: Vector2) -> Vector2 {
+    Vector2 { x: 1.0 / v.x, y: 1.0 / v.y }
+}
+
+pub fn vector2_dot_product(a: Vector2, b: Vector2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+pub fn vector2_length_sqr(v: Vector2) -> f32 {
+    vector2_dot_product(v, v)
+}
+
+pub fn vector2_length(v: Vector2) -> f32 {
+    std.f32.sqrt(vector2_length_sqr(v))
+}
+
+pub fn vector2_distance_sqr(a: Vector2, b: Vector2) -> f32 {
+    vector2_length_sqr(vector2_subtract(a, b))
+}
+
+pub fn vector2_distance(a: Vector2, b: Vector2) -> f32 {
+    std.f32.sqrt(vector2_distance_sqr(a, b))
+}
+
+pub fn vector2_normalize(v: Vector2) -> Vector2 {
+    let length = vector2_length(v)
+    if length > 0.0 { vector2_scale(v, 1.0 / length) } else { vector2_zero() }
+}
+
+pub fn vector2_min(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: std.f32.min(a.x, b.x), y: std.f32.min(a.y, b.y) }
+}
+
+pub fn vector2_max(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: std.f32.max(a.x, b.x), y: std.f32.max(a.y, b.y) }
+}
+
+pub fn vector2_lerp(a: Vector2, b: Vector2, t: f32) -> Vector2 {
+    Vector2 { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) }
+}
+
+/// Move at most max_distance toward target. Negative distances move away.
+pub fn vector2_move_towards(v: Vector2, target: Vector2, max_distance: f32) -> Vector2 {
+    let delta = vector2_subtract(target, v)
+    let d2 = vector2_length_sqr(delta)
+    if d2 == 0.0 || (max_distance >= 0.0 && d2 <= max_distance * max_distance) {
+        return target
+    }
+    let d = std.f32.sqrt(d2)
+    Vector2 { x: v.x + delta.x / d * max_distance, y: v.y + delta.y / d * max_distance }
+}
+
+pub fn vector2_equals(a: Vector2, b: Vector2) -> bool {
+    float_equals(a.x, b.x) && float_equals(a.y, b.y)
+}
+
+pub fn vector2_clamp(v: Vector2, min: Vector2, max: Vector2) -> Vector2 {
+    vector2_min(max, vector2_max(min, v))
+}
+
+/// Clamp the magnitude, preserving direction. A zero vector stays zero.
+pub fn vector2_clamp_value(v: Vector2, min: f32, max: f32) -> Vector2 {
+    let length = vector2_length(v)
+    if length > 0.0 {
+        if length < min { return vector2_scale(v, min / length) }
+        if length > max { return vector2_scale(v, max / length) }
+    }
+    v
+}
+
+pub fn vector2_reflect(v: Vector2, normal: Vector2) -> Vector2 {
+    let dot = vector2_dot_product(v, normal)
+    vector2_subtract(v, vector2_scale(vector2_scale(normal, 2.0), dot))
+}
+
+/// Refract a unit vector through an interface with index ratio r. Total internal reflection returns zero.
+pub fn vector2_refract(v: Vector2, normal: Vector2, r: f32) -> Vector2 {
+    let dot = vector2_dot_product(v, normal)
+    let d = 1.0 - r * r * (1.0 - dot * dot)
+    if d >= 0.0 {
+        return vector2_subtract(vector2_scale(v, r), vector2_scale(normal, r * dot + std.f32.sqrt(d)))
+    }
+    vector2_zero()
+}
+
+pub fn vector2_cross_product(a: Vector2, b: Vector2) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+/// Signed angle from a to b in radians. Positive angles appear clockwise on screen.
+pub fn vector2_angle(a: Vector2, b: Vector2) -> f32 {
+    std.f32.atan2(vector2_cross_product(a, b), vector2_dot_product(a, b))
+}
+
+pub fn vector2_line_angle(start: Vector2, end: Vector2) -> f32 {
+    -std.f32.atan2(end.y - start.y, end.x - start.x)
+}
+
+pub fn vector2_transform(v: Vector2, mat: Matrix) -> Vector2 {
+    Vector2 {
+        x: mat.m0 * v.x + mat.m4 * v.y + mat.m12
+        y: mat.m1 * v.x + mat.m5 * v.y + mat.m13
+    }
+}
+
+pub fn vector2_rotate(v: Vector2, angle: f32) -> Vector2 {
+    let (s, c) = std.f32.sin_cos(angle)
+    Vector2 { x: v.x * c - v.y * s, y: v.x * s + v.y * c }
+}
+
+pub fn vector3_zero() -> Vector3 {
+    Vector3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn vector3_one() -> Vector3 {
+    Vector3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+pub fn vector3_add(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn vector3_add_value(v: Vector3, s: f32) -> Vector3 {
+    Vector3 { x: v.x + s, y: v.y + s, z: v.z + s }
+}
+
+pub fn vector3_subtract(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn vector3_subtract_value(v: Vector3, s: f32) -> Vector3 {
+    Vector3 { x: v.x - s, y: v.y - s, z: v.z - s }
+}
+
+pub fn vector3_scale(v: Vector3, s: f32) -> Vector3 {
+    Vector3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+pub fn vector3_multiply(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z }
+}
+
+pub fn vector3_negate(v: Vector3) -> Vector3 {
+    Vector3 { x: -v.x, y: -v.y, z: -v.z }
+}
+
+pub fn vector3_divide(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z }
+}
+
+pub fn vector3_invert(v: Vector3) -> Vector3 {
+    Vector3 { x: 1.0 / v.x, y: 1.0 / v.y, z: 1.0 / v.z }
+}
+
+pub fn vector3_dot_product(a: Vector3, b: Vector3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn vector3_length_sqr(v: Vector3) -> f32 {
+    vector3_dot_product(v, v)
+}
+
+pub fn vector3_length(v: Vector3) -> f32 {
+    std.f32.sqrt(vector3_length_sqr(v))
+}
+
+pub fn vector3_distance_sqr(a: Vector3, b: Vector3) -> f32 {
+    vector3_length_sqr(vector3_subtract(a, b))
+}
+
+pub fn vector3_distance(a: Vector3, b: Vector3) -> f32 {
+    std.f32.sqrt(vector3_distance_sqr(a, b))
+}
+
+pub fn vector3_normalize(v: Vector3) -> Vector3 {
+    let length = vector3_length(v)
+    if length != 0.0 { vector3_scale(v, 1.0 / length) } else { v }
+}
+
+pub fn vector3_min(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: std.f32.min(a.x, b.x), y: std.f32.min(a.y, b.y), z: std.f32.min(a.z, b.z) }
+}
+
+pub fn vector3_max(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: std.f32.max(a.x, b.x), y: std.f32.max(a.y, b.y), z: std.f32.max(a.z, b.z) }
+}
+
+pub fn vector3_lerp(a: Vector3, b: Vector3, t: f32) -> Vector3 {
+    Vector3 { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t) }
+}
+
+/// Move at most max_distance toward target. Negative distances move away.
+pub fn vector3_move_towards(v: Vector3, target: Vector3, max_distance: f32) -> Vector3 {
+    let delta = vector3_subtract(target, v)
+    let d2 = vector3_length_sqr(delta)
+    if d2 == 0.0 || (max_distance >= 0.0 && d2 <= max_distance * max_distance) {
+        return target
+    }
+    let d = std.f32.sqrt(d2)
+    Vector3 {
+        x: v.x + delta.x / d * max_distance
+        y: v.y + delta.y / d * max_distance
+        z: v.z + delta.z / d * max_distance
+    }
+}
+
+pub fn vector3_equals(a: Vector3, b: Vector3) -> bool {
+    float_equals(a.x, b.x) && float_equals(a.y, b.y) && float_equals(a.z, b.z)
+}
+
+pub fn vector3_clamp(v: Vector3, min: Vector3, max: Vector3) -> Vector3 {
+    vector3_min(max, vector3_max(min, v))
+}
+
+/// Clamp the magnitude, preserving direction. A zero vector stays zero.
+pub fn vector3_clamp_value(v: Vector3, min: f32, max: f32) -> Vector3 {
+    let length = vector3_length(v)
+    if length > 0.0 {
+        if length < min { return vector3_scale(v, min / length) }
+        if length > max { return vector3_scale(v, max / length) }
+    }
+    v
+}
+
+pub fn vector3_reflect(v: Vector3, normal: Vector3) -> Vector3 {
+    let dot = vector3_dot_product(v, normal)
+    vector3_subtract(v, vector3_scale(vector3_scale(normal, 2.0), dot))
+}
+
+/// Refract a unit vector through an interface with index ratio r. Total internal reflection returns zero.
+pub fn vector3_refract(v: Vector3, normal: Vector3, r: f32) -> Vector3 {
+    let dot = vector3_dot_product(v, normal)
+    let d = 1.0 - r * r * (1.0 - dot * dot)
+    if d >= 0.0 {
+        return vector3_subtract(vector3_scale(v, r), vector3_scale(normal, r * dot + std.f32.sqrt(d)))
+    }
+    vector3_zero()
+}
+
+pub fn vector3_cross_product(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 {
+        x: a.y * b.z - a.z * b.y
+        y: a.z * b.x - a.x * b.z
+        z: a.x * b.y - a.y * b.x
+    }
+}
+
+/// Cross with the least aligned coordinate axis.
+pub fn vector3_perpendicular(v: Vector3) -> Vector3 {
+    let x = std.f32.abs(v.x)
+    let y = std.f32.abs(v.y)
+    let z = std.f32.abs(v.z)
+    let axis = if z < std.f32.min(x, y) {
+        Vector3 { x: 0.0, y: 0.0, z: 1.0 }
+    } else if y < x {
+        Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    } else {
+        Vector3 { x: 1.0, y: 0.0, z: 0.0 }
+    }
+    vector3_cross_product(v, axis)
+}
+
+pub fn vector3_angle(a: Vector3, b: Vector3) -> f32 {
+    std.f32.atan2(vector3_length(vector3_cross_product(a, b)), vector3_dot_product(a, b))
+}
+
+pub fn vector3_project(a: Vector3, b: Vector3) -> Vector3 {
+    vector3_scale(b, vector3_dot_product(a, b) / vector3_length_sqr(b))
+}
+
+pub fn vector3_reject(a: Vector3, b: Vector3) -> Vector3 {
+    vector3_subtract(a, vector3_project(a, b))
+}
+
+/// Normalize the first vector and make the second perpendicular in their original plane.
+pub fn vector3_ortho_normalize(mut a: Vector3, mut b: Vector3) {
+    a = vector3_normalize(a)
+    let normal = vector3_normalize(vector3_cross_product(a, b))
+    b = vector3_cross_product(normal, a)
+}
+
+pub fn vector3_transform(v: Vector3, mat: Matrix) -> Vector3 {
+    Vector3 {
+        x: mat.m0 * v.x + mat.m4 * v.y + mat.m8 * v.z + mat.m12
+        y: mat.m1 * v.x + mat.m5 * v.y + mat.m9 * v.z + mat.m13
+        z: mat.m2 * v.x + mat.m6 * v.y + mat.m10 * v.z + mat.m14
+    }
+}
+
+/// Apply q * v * conjugate(q), retaining the scale of a non-unit quaternion.
+pub fn vector3_rotate_by_quaternion(v: Vector3, q: Vector4) -> Vector3 {
+    let xx = q.x * q.x
+    let yy = q.y * q.y
+    let zz = q.z * q.z
+    let ww = q.w * q.w
+    let xy = 2.0 * q.x * q.y
+    let xz = 2.0 * q.x * q.z
+    let yz = 2.0 * q.y * q.z
+    let wx = 2.0 * q.w * q.x
+    let wy = 2.0 * q.w * q.y
+    let wz = 2.0 * q.w * q.z
+    Vector3 {
+        x: v.x * (xx + ww - yy - zz) + v.y * (xy - wz) + v.z * (xz + wy)
+        y: v.x * (wz + xy) + v.y * (ww - xx + yy - zz) + v.z * (-wx + yz)
+        z: v.x * (-wy + xz) + v.y * (wx + yz) + v.z * (ww - xx - yy + zz)
+    }
+}
+
+/// Euler–Rodrigues rotation around an axis, in radians.
+pub fn vector3_rotate_by_axis_angle(v: Vector3, axis: Vector3, angle: f32) -> Vector3 {
+    let (s, c) = std.f32.sin_cos(angle * 0.5)
+    let w = vector3_scale(vector3_normalize(axis), s)
+    let wv = vector3_cross_product(w, v)
+    let wwv = vector3_cross_product(w, wv)
+    vector3_add(vector3_add(v, vector3_scale(wv, 2.0 * c)), vector3_scale(wwv, 2.0))
+}
+
+pub fn vector3_cubic_hermite(a: Vector3, tangent_a: Vector3, b: Vector3, tangent_b: Vector3, t: f32) -> Vector3 {
+    let h = hermite_weights(t)
+    let start = vector3_add(vector3_scale(a, h.x), vector3_scale(tangent_a, h.y))
+    vector3_add(vector3_add(start, vector3_scale(b, h.z)), vector3_scale(tangent_b, h.w))
+}
+
+/// Compute barycentric coordinates of p in the plane of triangle abc.
+pub fn vector3_barycenter(p: Vector3, a: Vector3, b: Vector3, c: Vector3) -> Vector3 {
+    let ab = vector3_subtract(b, a)
+    let ac = vector3_subtract(c, a)
+    let ap = vector3_subtract(p, a)
+    let d00 = vector3_length_sqr(ab)
+    let d01 = vector3_dot_product(ab, ac)
+    let d11 = vector3_length_sqr(ac)
+    let d20 = vector3_dot_product(ap, ab)
+    let d21 = vector3_dot_product(ap, ac)
+    let denom = d00 * d11 - d01 * d01
+    let y = (d11 * d20 - d01 * d21) / denom
+    let z = (d00 * d21 - d01 * d20) / denom
+    Vector3 { x: 1.0 - (z + y), y: y, z: z }
+}
+
+pub fn vector3_to_float_v(v: Vector3) -> Float3 {
+    Float3 { v: [v.x, v.y, v.z] }
+}
+
+pub fn vector3_to_float(v: Vector3) -> [f32; 3] {
+    vector3_to_float_v(v).v
+}
+
+/// Transform normalized device coordinates back to world coordinates.
+pub fn vector3_unproject(source: Vector3, projection: Matrix, view_matrix: Matrix) -> Vector3 {
+    unproject_point(source, inverse_view_projection(view_matrix, projection))
+}
+
+priv fn inverse_view_projection(view_matrix: Matrix, projection: Matrix) -> Matrix {
+    // raymath forms both intermediate matrices in transposed order. Keep the
+    // same minor expansion as C to preserve rounding in the perspective divide.
+    let combined = matrix_transpose(matrix_multiply(view_matrix, projection))
+    matrix_transpose(matrix_invert(combined))
+}
+
+priv fn unproject_point(source: Vector3, inverse: Matrix) -> Vector3 {
+    let point = Vector4 { x: source.x, y: source.y, z: source.z, w: 1.0 }
+    let q = quaternion_transform(point, inverse)
+    Vector3 { x: q.x / q.w, y: q.y / q.w, z: q.z / q.w }
+}
+
+
+pub fn vector4_zero() -> Vector4 {
+    Vector4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+}
+
+pub fn vector4_one() -> Vector4 {
+    Vector4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 }
+}
+
+pub fn vector4_add(a: Vector4, b: Vector4) -> Vector4 {
+    Vector4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w }
+}
+
+pub fn vector4_add_value(v: Vector4, s: f32) -> Vector4 {
+    Vector4 { x: v.x + s, y: v.y + s, z: v.z + s, w: v.w + s }
+}
+
+pub fn vector4_subtract(a: Vector4, b: Vector4) -> Vector4 {
+    Vector4 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w }
+}
+
+pub fn vector4_subtract_value(v: Vector4, s: f32) -> Vector4 {
+    Vector4 { x: v.x - s, y: v.y - s, z: v.z - s, w: v.w - s }
+}
+
+pub fn vector4_scale(v: Vector4, s: f32) -> Vector4 {
+    Vector4 { x: v.x * s, y: v.y * s, z: v.z * s, w: v.w * s }
+}
+
+pub fn vector4_multiply(a: Vector4, b: Vector4) -> Vector4 {
+    Vector4 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z, w: a.w * b.w }
+}
+
+pub fn vector4_negate(v: Vector4) -> Vector4 {
+    Vector4 { x: -v.x, y: -v.y, z: -v.z, w: -v.w }
+}
+
+pub fn vector4_divide(a: Vector4, b: Vector4) -> Vector4 {
+    Vector4 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z, w: a.w / b.w }
+}
+
+pub fn vector4_invert(v: Vector4) -> Vector4 {
+    Vector4 { x: 1.0 / v.x, y: 1.0 / v.y, z: 1.0 / v.z, w: 1.0 / v.w }
+}
+
+pub fn vector4_dot_product(a: Vector4, b: Vector4) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+pub fn vector4_length_sqr(v: Vector4) -> f32 {
+    vector4_dot_product(v, v)
+}
+
+pub fn vector4_length(v: Vector4) -> f32 {
+    std.f32.sqrt(vector4_length_sqr(v))
+}
+
+pub fn vector4_distance_sqr(a: Vector4, b: Vector4) -> f32 {
+    vector4_length_sqr(vector4_subtract(a, b))
+}
+
+pub fn vector4_distance(a: Vector4, b: Vector4) -> f32 {
+    std.f32.sqrt(vector4_distance_sqr(a, b))
+}
+
+pub fn vector4_normalize(v: Vector4) -> Vector4 {
+    let length = vector4_length(v)
+    if length > 0.0 { vector4_scale(v, 1.0 / length) } else { vector4_zero() }
+}
+
+pub fn vector4_min(a: Vector4, b: Vector4) -> Vector4 {
+    Vector4 {
+        x: std.f32.min(a.x, b.x)
+        y: std.f32.min(a.y, b.y)
+        z: std.f32.min(a.z, b.z)
+        w: std.f32.min(a.w, b.w)
+    }
+}
+
+pub fn vector4_max(a: Vector4, b: Vector4) -> Vector4 {
+    Vector4 {
+        x: std.f32.max(a.x, b.x)
+        y: std.f32.max(a.y, b.y)
+        z: std.f32.max(a.z, b.z)
+        w: std.f32.max(a.w, b.w)
+    }
+}
+
+pub fn vector4_lerp(a: Vector4, b: Vector4, t: f32) -> Vector4 {
+    Vector4 {
+        x: lerp(a.x, b.x, t)
+        y: lerp(a.y, b.y, t)
+        z: lerp(a.z, b.z, t)
+        w: lerp(a.w, b.w, t)
+    }
+}
+
+/// Move at most max_distance toward target. Negative distances move away.
+pub fn vector4_move_towards(v: Vector4, target: Vector4, max_distance: f32) -> Vector4 {
+    let delta = vector4_subtract(target, v)
+    let d2 = vector4_length_sqr(delta)
+    if d2 == 0.0 || (max_distance >= 0.0 && d2 <= max_distance * max_distance) {
+        return target
+    }
+    let d = std.f32.sqrt(d2)
+    Vector4 {
+        x: v.x + delta.x / d * max_distance
+        y: v.y + delta.y / d * max_distance
+        z: v.z + delta.z / d * max_distance
+        w: v.w + delta.w / d * max_distance
+    }
+}
+
+pub fn vector4_equals(a: Vector4, b: Vector4) -> bool {
+    float_equals(a.x, b.x) && float_equals(a.y, b.y) &&
+        float_equals(a.z, b.z) && float_equals(a.w, b.w)
+}

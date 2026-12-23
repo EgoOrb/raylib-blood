@@ -1,0 +1,147 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+priv fn height_point(x: u64, z: u64, c: Color, scale: Vector3) -> Vector3 {
+    let grey = (c.r.to_f32() + c.g.to_f32() + c.b.to_f32()) / 3.0
+    Vector3 { x: x.to_f32() * scale.x, y: grey * scale.y, z: z.to_f32() * scale.z }
+}
+
+priv fn height_triangle(mut mesh: Mesh, start: u64, a: Vector3, b: Vector3, c: Vector3,
+    uv_a: Vector2, uv_b: Vector2, uv_c: Vector2) {
+    let normal = vector3_normalize(vector3_cross_product(vector3_subtract(b, a), vector3_subtract(c, a)))
+    mesh_set_point(mut mesh, start, a, normal, uv_a)
+    mesh_set_point(mut mesh, start + 1, b, normal, uv_b)
+    mesh_set_point(mut mesh, start + 2, c, normal, uv_c)
+}
+
+priv fn mesh_heightmap(image: Image, size: Vector3) -> Mesh needs { Backend } {
+    if image.width < 2 || image.height < 2 { return empty_mesh() }
+    let columns = image.width.to_u64() - 1
+    let rows = image.height.to_u64() - 1
+    let cells = columns * rows
+    if cells > std.i32.MAX.to_u64() / 96 { return empty_mesh() }
+    let pixels = load_image_colors(image)
+    if pixels.is_empty() || pixels.len() != image.width.to_u64()*image.height.to_u64() { return empty_mesh() }
+    let mesh = mesh_storage(cells * 6, cells * 2, false)
+    if mesh.vertex_count == 0 { return mesh }
+    let scale = Vector3 { x: size.x / columns.to_f32(), y: size.y / 255.0, z: size.z / rows.to_f32() }
+    for z in 0..rows {
+        let v = z.to_f32() / rows.to_f32()
+        let next_v = (z + 1).to_f32() / rows.to_f32()
+        for x in 0..columns {
+            let u = x.to_f32() / columns.to_f32()
+            let next_u = (x + 1).to_f32() / columns.to_f32()
+            let i = z * (columns + 1) + x
+            let a = height_point(x, z, pixels[i], scale)
+            let b = height_point(x, z + 1, pixels[i + columns + 1], scale)
+            let c = height_point(x + 1, z, pixels[i + 1], scale)
+            let d = height_point(x + 1, z + 1, pixels[i + columns + 2], scale)
+            let first = (z * columns + x) * 6
+            let uv_b = Vector2 { x: u, y: next_v }
+            let uv_c = Vector2 { x: next_u, y: v }
+            height_triangle(mut mesh, first, a, b, c, Vector2 { x: u, y: v }, uv_b, uv_c)
+            height_triangle(mut mesh, first + 3, c, b, d, uv_c, uv_b, Vector2 { x: next_u, y: next_v })
+        }
+    }
+    mesh
+}
+
+/// Map average RGB intensity to height, using an independent normal for each triangle.
+pub fn gen_mesh_heightmap(heightmap: Image, size: Vector3) -> Mesh needs { Backend } {
+    let mesh = mesh_heightmap(heightmap, size)
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+// A white pixel owns its outer faces. Black pixels supply the inward-facing
+// ceiling and floor. Only the image edge and black neighbors expose walls.
+priv fn cubic_faces(pixels: [Color], x: u64, z: u64, w: u64, h: u64) -> [bool; 8] {
+    let index = z * w + x
+    let pixel = pixels[index]
+    let solid = color_is_equal(pixel, WHITE)
+    let hollow = color_is_equal(pixel, BLACK)
+    [
+        solid, solid,
+        solid && (z + 1 == h || color_is_equal(pixels[index + w], BLACK)),
+        solid && (z == 0 || color_is_equal(pixels[index - w], BLACK)),
+        solid && (x + 1 == w || color_is_equal(pixels[index + 1], BLACK)),
+        solid && (x == 0 || color_is_equal(pixels[index - 1], BLACK)),
+        hollow, hollow
+    ]
+}
+
+priv fn cubic_points(x: u64, z: u64, size: Vector3) -> [Vector3; 8] {
+    let left = size.x * (x.to_f32() - 0.5)
+    let right = size.x * (x.to_f32() + 0.5)
+    let back = size.z * (z.to_f32() - 0.5)
+    let front = size.z * (z.to_f32() + 0.5)
+    [
+        Vector3 { x: left, y: size.y, z: back }, Vector3 { x: left, y: size.y, z: front },
+        Vector3 { x: right, y: size.y, z: front }, Vector3 { x: right, y: size.y, z: back },
+        Vector3 { x: right, y: 0.0, z: back }, Vector3 { x: left, y: 0.0, z: back },
+        Vector3 { x: left, y: 0.0, z: front }, Vector3 { x: right, y: 0.0, z: front }
+    ]
+}
+
+priv fn mesh_cubicmap(image: Image, size: Vector3) -> Mesh needs { Backend } {
+    let pixels = load_image_colors(image)
+    if pixels.is_empty() || pixels.len() != image.width.to_u64()*image.height.to_u64() { return empty_mesh() }
+    let w = image.width.to_u64()
+    let h = image.height.to_u64()
+    // Count visible quads before allocating. A dense map can omit nearly all its side faces.
+    let quads: u64 = 0
+    for z in 0..h {
+        for x in 0..w {
+            let visible = cubic_faces(pixels, x, z, w, h)
+            for face in 0..8 {
+                if visible[face] { quads += 1 }
+            }
+        }
+    }
+    let mesh = mesh_storage(quads * 6, quads * 2, false)
+    if mesh.vertex_count == 0 { return mesh }
+
+    // Top, bottom, front, back, right, left, ceiling, floor.
+    let corners: [[u64; 6]; 8] = [
+        [0, 1, 2, 0, 2, 3], [5, 7, 6, 5, 4, 7],
+        [1, 6, 2, 2, 6, 7], [0, 4, 5, 0, 3, 4],
+        [2, 7, 3, 3, 7, 4], [0, 6, 1, 0, 5, 6],
+        [0, 2, 1, 0, 3, 2], [5, 6, 7, 5, 7, 4]
+    ]
+    let normals: [Vector3; 8] = [
+        Vector3 { x: 0.0, y: 1.0, z: 0.0 }, Vector3 { x: 0.0, y: -1.0, z: 0.0 },
+        Vector3 { x: 0.0, y: 0.0, z: 1.0 }, Vector3 { x: 0.0, y: 0.0, z: -1.0 },
+        Vector3 { x: 1.0, y: 0.0, z: 0.0 }, Vector3 { x: -1.0, y: 0.0, z: 0.0 },
+        Vector3 { x: 0.0, y: -1.0, z: 0.0 }, Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    ]
+    // The four texture quadrants share a 3 by 3 grid of UV corners, indexed row first.
+    let texels: [[u64; 6]; 8] = [
+        [3, 6, 7, 3, 7, 4], [5, 7, 8, 5, 4, 7],
+        [0, 3, 1, 1, 3, 4], [2, 4, 5, 2, 1, 4],
+        [0, 3, 1, 1, 3, 4], [1, 5, 2, 1, 4, 5],
+        [3, 7, 6, 3, 4, 7], [5, 8, 7, 5, 7, 4]
+    ]
+    let vertex: u64 = 0
+    for z in 0..h {
+        for x in 0..w {
+            let visible = cubic_faces(pixels, x, z, w, h)
+            let points = cubic_points(x, z, size)
+            for face in 0..8 {
+                if !visible[face] { continue }
+                for i in 0..6 {
+                    let t = texels[face][i]
+                    let uv = Vector2 { x: (t % 3).to_f32() * 0.5, y: (t / 3).to_f32() * 0.5 }
+                    mesh_set_point(mut mesh, vertex, points[corners[face][i]], normals[face], uv)
+                    vertex += 1
+                }
+            }
+        }
+    }
+    mesh
+}
+
+pub fn gen_mesh_cubicmap(cubicmap: Image, cube_size: Vector3) -> Mesh needs { Backend } {
+    let mesh = mesh_cubicmap(cubicmap, cube_size)
+    upload_mesh(mut mesh, false)
+    mesh
+}

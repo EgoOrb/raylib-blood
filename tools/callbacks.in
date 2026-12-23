@@ -1,0 +1,5 @@
+    fn register_trace(callback: Option<std.ffi.CFn<fn(i32, [u8]) -> ()>>) = "brl_register_trace"
+    fn register_data_loader(callback: Option<std.ffi.CFn<fn([u8], mut [u8]) -> i32>>) = "brl_register_data_loader"
+    fn register_text_loader(callback: Option<std.ffi.CFn<fn([u8], mut [u8]) -> i32>>) = "brl_register_text_loader"
+    fn register_data_saver(callback: Option<std.ffi.CFn<fn([u8], [u8]) -> bool>>) = "brl_register_data_saver"
+    fn register_text_saver(callback: Option<std.ffi.CFn<fn([u8], [u8]) -> bool>>) = "brl_register_text_saver"

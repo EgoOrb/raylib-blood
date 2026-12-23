@@ -1,0 +1,41 @@
+namespace raylib
+
+test "splines use the correct endpoints and control point weights" {
+    let a = Vector2 { x: 0.0, y: 0.0 }
+    let b = Vector2 { x: 0.0, y: 8.0 }
+    let c = Vector2 { x: 8.0, y: 8.0 }
+    let d = Vector2 { x: 8.0, y: 0.0 }
+    let line = get_spline_point_linear(b, d, 0.25)
+    assert line.x == 2.0 && line.y == 6.0
+    let quadratic = get_spline_point_bezier_quadratic(a, b, d, 0.5)
+    assert quadratic.x == 2.0 && quadratic.y == 4.0
+    let cubic = get_spline_point_bezier_cubic(a, b, c, d, 0.5)
+    assert cubic.x == 4.0 && cubic.y == 6.0
+    let catmull = get_spline_point_catmull_rom(a, b, c, d, 0.5)
+    assert catmull.x == 4.0 && catmull.y == 9.0
+    assert get_spline_point_catmull_rom(a, b, c, d, 0.0).y == b.y
+    assert get_spline_point_catmull_rom(a, b, c, d, 1.0).x == c.x
+    let basis = get_spline_point_basis(a, b, c, d, 0.5)
+    assert (basis.x - 4.0).abs() < 0.00001
+    assert (basis.y - 23.0/3.0).abs() < 0.00001
+}
+
+test "B-spline windows meet at a shared weighted endpoint" {
+    let a = Vector2 { x: -5.0, y: 0.0 }
+    let b = Vector2 { x: 0.0, y: 3.0 }
+    let c = Vector2 { x: 12.0, y: 7.0 }
+    let d = Vector2 { x: 20.0, y: -4.0 }
+    let first = get_spline_point_basis(a, b, c, d, 1.0)
+    let second = get_spline_point_basis(b, c, d, a, 0.0)
+    assert (first.x - second.x).abs() < 0.00001
+    assert (first.y - second.y).abs() < 0.00001
+}
+
+test "arc tessellation reverses angles and limits full turns" {
+    let quarter = shape_arc(9.0, 100.0, 10.0, 5)
+    assert quarter.start == 10.0 && quarter.end == 100.0
+    assert quarter.step == 18.0 && !quarter.full
+    let full = shape_arc(20.0, -30.0, 540.0, 0)
+    assert full.count == 15 && full.full && full.end == 330.0
+    assert shape_arc(0.125, 0.0, 360.0, 0).count == 4
+}

@@ -1,0 +1,197 @@
+// Adapted from raylib's rshapes.c. See LICENSE for the original notice.
+namespace raylib
+
+// A ring outline has two concentric strokes. The caps span the gap between
+// them and can overlap if the angular span is small or the stroke is thick.
+@derive(Copy)
+priv struct RingStroke {
+    center: Vector2
+    arc: ShapeArc
+    inner: f32
+    outer: f32
+    thick: f32
+}
+
+@derive(Copy)
+priv struct RingCut {
+    steps: u64
+    t: f32
+}
+
+priv fn ring_cut(radius: f32, target: f32, step: f32) -> RingCut {
+    let n = (target/step).to_u32_sat().to_u64()
+    let a = (DEG2RAD*(n.to_f32()*step - target)).sin()*radius
+    let b = (DEG2RAD*((n + 1).to_f32()*step - target)).sin()*radius
+    let t = if a == b { 0.0 } else { a/(a - b) }
+    RingCut { steps: n, t }
+}
+
+@derive(Copy)
+priv struct RingCap {
+    outer: Vector2
+    inner: Vector2
+    outer_tip: Vector2
+    inner_tip: Vector2
+}
+
+priv fn ring_cap(ring: RingStroke, angle: f32, step: f32, inside: RingCut, outside: RingCut) -> RingCap {
+    let extra = inside.steps - outside.steps
+    let p = shape_arc_point(ring.center, ring.outer, angle)
+    let q = shape_arc_point(ring.center, ring.inner, angle + extra.to_f32()*step)
+    let next_p = shape_arc_point(ring.center, ring.outer, angle + step)
+    let next_q = shape_arc_point(ring.center, ring.inner, angle + (extra + 1).to_f32()*step)
+    RingCap { outer: p, inner: q, outer_tip: shape_lerp(p, next_p, outside.t), inner_tip: shape_lerp(q, next_q, inside.t) }
+}
+
+priv fn ring_inside_caps(uv: ShapeUV, ring: RingStroke, inner_angle: f32, outer_angle: f32) needs { Backend } {
+    let arc = ring.arc
+    let center = ring.center
+    let step = arc.step
+    let inner = ring.inner
+    let outer = ring.outer
+    let inside = ring_cut(inner, inner_angle, step)
+    let outside = ring_cut(outer, outer_angle, step)
+    let offset: f32 = 0.0
+    // First fill the whole segments shared by both arcs.
+    for i in 0..outside.steps {
+        let a = arc.start + offset
+        let b = arc.end - offset
+        shape_arc_quad(uv, shape_arc_point(center, inner, a), shape_arc_point(center, inner, a + step),
+            shape_arc_point(center, outer, a + step), shape_arc_point(center, outer, a))
+        shape_arc_quad(uv, shape_arc_point(center, inner, b), shape_arc_point(center, outer, b),
+            shape_arc_point(center, outer, b - step), shape_arc_point(center, inner, b - step))
+        offset += step
+    }
+    let left = ring_cap(ring, arc.start + offset, step, inside, outside)
+    let right = ring_cap(ring, arc.end - offset, -step, inside, outside)
+    let crossed = arc.end - arc.start < 2.0*inner_angle
+    let remaining = if crossed { arc.count/2 - outside.steps } else { inside.steps - outside.steps }
+    // More segments of the inner arc are covered because its radius is smaller.
+    for i in 0..(remaining/2) {
+        let a = arc.start + offset
+        let b = arc.end - offset
+        shape_arc_quad(uv, left.outer, shape_arc_point(center, inner, a),
+            shape_arc_point(center, inner, a + step), shape_arc_point(center, inner, a + 2.0*step))
+        shape_arc_quad(uv, right.outer, shape_arc_point(center, inner, b - 2.0*step),
+            shape_arc_point(center, inner, b - step), shape_arc_point(center, inner, b))
+        offset += 2.0*step
+    }
+    if remaining%2 == 1 {
+        let a = arc.start + offset
+        let b = arc.end - offset
+        shape_arc_quad(uv, left.outer, left.outer, shape_arc_point(center, inner, a), shape_arc_point(center, inner, a + step))
+        shape_arc_quad(uv, right.outer, right.outer, shape_arc_point(center, inner, b - step), shape_arc_point(center, inner, b))
+        offset += step
+    }
+    if !crossed {
+        shape_arc_quad(uv, left.outer, left.inner, left.inner_tip, left.outer_tip)
+        shape_arc_quad(uv, right.outer, right.outer_tip, right.inner_tip, right.inner)
+        return
+    }
+    // Intersect the two cap edges and triangulate only the visible area.
+    let direction = vector2_subtract(left.outer_tip, left.inner_tip)
+    let theta = -std.f32.atan2(direction.y, direction.x)
+    let y1 = vector2_rotate(vector2_subtract(right.inner_tip, left.inner_tip), theta).y
+    let y2 = vector2_rotate(vector2_subtract(right.outer_tip, left.inner_tip), theta).y
+    let t = if y1 == y2 { 0.0 } else { y1/(y1 - y2) }
+    let p = shape_lerp(right.inner_tip, right.outer_tip, t)
+    let mid = shape_arc_point(center, inner, arc.start + offset)
+    shape_arc_quad(uv, p, left.outer_tip, left.outer, mid)
+    if arc.count%2 == 0 {
+        shape_arc_quad(uv, p, mid, right.outer, right.outer_tip)
+    } else {
+        let mid2 = shape_arc_point(center, inner, arc.end - offset)
+        shape_arc_quad(uv, p, mid2, right.outer, right.outer_tip)
+        shape_arc_quad(uv, p, p, mid, mid2)
+    }
+}
+
+priv fn ring_intersection(a: f32, b: f32, target: f32) -> f32 {
+    if a == b { -1.0 } else { (a - target)/(a - b) }
+}
+
+priv fn ring_outside_caps(uv: ShapeUV, ring: RingStroke) needs { Backend } {
+    let arc = ring.arc
+    let center = ring.center
+    let span = arc.end - arc.start
+    let width = ring.outer - ring.inner
+    let zero = shape_point(0.0, 0.0)
+    // In the frame of the start radius the first cap lies on y=thick.
+    let next = shape_arc_point(zero, ring.outer, arc.step)
+    let t = (next.y - ring.thick)/next.y
+    let left_outer = shape_point(next.x + (ring.outer - next.x)*t, ring.thick)
+    let left_inner = shape_point(left_outer.x - width, ring.thick)
+    let far = shape_arc_point(zero, ring.outer, span)
+    let near = shape_arc_point(zero, ring.inner, span)
+    let right_outer = shape_lerp(shape_arc_point(zero, ring.outer, span - arc.step), far, t)
+    let right_inner = shape_arc_point(right_outer, -width, span)
+    let along = ring_intersection(right_inner.y, right_outer.y, ring.thick)
+    let crossed = along >= 0.0 && along <= 1.0
+    let rotation = -DEG2RAD*arc.step*0.5
+    let t_inner = if ring.inner <= 0.0 { 0.0 } else {
+        ring_intersection(vector2_rotate(near, rotation).x, vector2_rotate(right_inner, rotation).x,
+            vector2_rotate(left_inner, rotation).x)
+    }
+    let t_outer = ring_intersection(vector2_rotate(far, rotation).x, vector2_rotate(right_outer, rotation).x,
+        vector2_rotate(left_outer, rotation).x)
+
+    let inner1 = shape_arc_point(center, ring.inner, arc.start)
+    let outer1 = shape_arc_point(center, ring.outer, arc.start)
+    let inner2 = shape_arc_point(center, ring.inner, arc.end)
+    let outer2 = shape_arc_point(center, ring.outer, arc.end)
+    let b = shape_lerp(shape_arc_point(center, ring.outer, arc.start + arc.step), outer1, t)
+    let d = shape_lerp(shape_arc_point(center, ring.outer, arc.end - arc.step), outer2, t)
+    let a = shape_arc_point(b, -width, arc.start)
+    let c = shape_arc_point(d, -width, arc.end)
+    let cross = shape_lerp(c, d, along)
+    if crossed || (t_outer >= 0.0 && t_outer <= 1.0) {
+        if !crossed {
+            d = shape_lerp(outer2, d, t_outer)
+            b = d
+        }
+        c = shape_lerp(inner2, c, t_inner)
+        a = c
+    }
+    shape_arc_quad(uv, inner1, outer1, b, a)
+    shape_arc_quad(uv, inner2, c, d, outer2)
+    if crossed {
+        shape_arc_quad(uv, a, a, b, cross)
+        shape_arc_quad(uv, c, cross, d, c)
+    }
+}
+
+pub fn draw_ring_lines_ex(center: Vector2, inner_radius: f32, outer_radius: f32, start_angle: f32, end_angle: f32,
+                          segments: i32, thick: f32, color: Color) needs { Backend } {
+    let outer = inner_radius.max(outer_radius)
+    let inner = inner_radius.min(outer_radius).max(0.0)
+    if outer <= 0.0 || start_angle == end_angle { return }
+    let arc = shape_arc(outer, start_angle, end_angle, segments)
+    let delta = shape_stroke_delta(arc, outer, thick)
+    if thick < 0.0 && inner == 0.0 {
+        draw_circle_sector_lines_ex(center, outer, arc.start, arc.end, arc.count.to_i32(), thick, color)
+        return
+    }
+    let outside = outer - delta.min(0.0)
+    let inside = (inner + delta.min(0.0)).max(0.0)
+    let gap = RingStroke { center, arc, inner: inner + delta.max(0.0), outer: outer - delta.max(0.0), thick }
+    let outer_angle = RAD2DEG*(thick/gap.outer)
+    if thick >= 0.0 && (delta > (outer - inner)*0.5 || arc.end - arc.start < 2.0*outer_angle) {
+        draw_ring(center, inner, outer, arc.start, arc.end, arc.count.to_i32(), color)
+        return
+    }
+    let uv = shape_begin()
+    shape_color(color)
+    let angle = arc.start
+    for i in 0..arc.count {
+        shape_band(uv, center, inside, gap.inner, angle, arc.step)
+        shape_band(uv, center, gap.outer, outside, angle, arc.step)
+        angle += arc.step
+    }
+    if thick >= 0.0 {
+        let inner_angle = if gap.inner == 0.0 { 0.0 } else { RAD2DEG*(thick/gap.inner) }
+        ring_inside_caps(uv, gap, inner_angle, outer_angle)
+    } else if !arc.full {
+        ring_outside_caps(uv, RingStroke { inner: inside, outer: outside, ..gap })
+    }
+    shape_end()
+}

@@ -1,0 +1,143 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+// par_shapes owns the temporary indexed geometry. Copy it into bounded slices
+// and validate every index before expanding triangles in Blood.
+@repr(C) @derive(Copy)
+priv struct ParSurface { opaque: u8 }
+
+@repr(C) @derive(Copy)
+priv struct ParInfo {
+    points: i32
+    triangles: i32
+    has_texcoords: i32
+}
+
+priv fn par_resolution(slices: i32, stacks: i32) -> bool {
+    slices >= 3 && stacks >= 3 && (slices.to_u64() + 1) * (stacks.to_u64() + 1) <= 65536
+}
+
+priv fn par_expand(mut mesh: Mesh, surface: std.ffi.MutPtr<ParSurface>, offset: u64, cap_uv: f32) -> bool needs { Backend } {
+    let info = Backend.par_info(surface)
+    if info.triangles <= 0 || info.points <= 0 { return false }
+    let count = info.triangles.to_u64() * 3
+    if offset + count > mesh.vertex_count.to_u64() { return false }
+    let n = info.points.to_u64()
+    let positions: Vec<f32> = Vec.filled(n*3, 0.0)
+    let normals: Vec<f32> = Vec.filled(n*3, 0.0)
+    let coords: Vec<f32> = if info.has_texcoords != 0 { Vec.filled(n*2, 0.0) } else { [] }
+    let triangles: Vec<u16> = Vec.filled(count, 0)
+    if !Backend.par_data(surface, mut positions, mut normals, mut coords, mut triangles) { return false }
+    for i in 0..count {
+        let j = triangles[i].to_u64()
+        if j >= n { return false }
+        let uv = if coords.is_empty() { Vector2 { x: cap_uv, y: cap_uv } } else { mesh_vec2(coords, j) }
+        mesh_set_point(mut mesh, offset + i, mesh_vec3(positions, j), mesh_vec3(normals, j), uv)
+    }
+    true
+}
+
+priv fn mesh_scaled_surface(shape: Option<std.ffi.MutPtr<ParSurface>>, scale: f32) -> Mesh needs { Backend } {
+    let .Some(source) = shape else { return empty_mesh() }
+    defer Backend.par_free(source)
+    Backend.par_scale(source, scale, scale, scale)
+    let count = Backend.par_info(source).triangles.to_u64()
+    let mesh = mesh_storage(count * 3, count, false)
+    if mesh.vertex_count > 0 && !par_expand(mut mesh, source, 0, 0.0) {
+        unload_mesh(move mesh)
+        return empty_mesh()
+    }
+    mesh
+}
+
+pub fn gen_mesh_sphere(radius: f32, rings: i32, slices: i32) -> Mesh needs { Backend } {
+    if !par_resolution(slices, rings) { return empty_mesh() }
+    Backend.par_sphere_epsilon(0.0)
+    let mesh = mesh_scaled_surface(Backend.par_sphere(slices, rings), radius)
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+pub fn gen_mesh_hemi_sphere(radius: f32, rings: i32, slices: i32) -> Mesh needs { Backend } {
+    if !par_resolution(slices, rings) { return empty_mesh() }
+    let mesh = mesh_scaled_surface(Backend.par_hemisphere(slices, rings), std.num.max(radius, 0.0))
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+pub fn gen_mesh_torus(radius: f32, size: f32, rad_seg: i32, sides: i32) -> Mesh needs { Backend } {
+    if !par_resolution(rad_seg, sides) { return empty_mesh() }
+    let mesh = mesh_scaled_surface(Backend.par_torus(rad_seg, sides, clamp(radius, 0.1, 1.0)), size / 2.0)
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+pub fn gen_mesh_knot(radius: f32, size: f32, rad_seg: i32, sides: i32) -> Mesh needs { Backend } {
+    if !par_resolution(rad_seg, sides) { return empty_mesh() }
+    let mesh = mesh_scaled_surface(Backend.par_knot(rad_seg, sides, clamp(radius, 0.5, 3.0)), size)
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+priv fn mesh_capped_surface(radius: f32, height: f32, slices: i32, cone: bool) -> Mesh needs { Backend } {
+    if !par_resolution(slices, 8) { return empty_mesh() }
+    let x_axis: [f32; 3] = [1.0, 0.0, 0.0]
+    let y_axis: [f32; 3] = [0.0, 1.0, 0.0]
+    let origin: [f32; 3] = [0.0; 3]
+    let shape = if cone { Backend.par_cone(slices, 8) } else { Backend.par_cylinder(slices, 8) }
+    let .Some(source) = shape else { return empty_mesh() }
+    defer Backend.par_free(source)
+    Backend.par_scale(source, radius, radius, height)
+    Backend.par_rotate(source, -PI / 2.0, x_axis)
+    if cone { Backend.par_rotate(source, PI / 2.0, y_axis) }
+
+    let sides = Backend.par_info(source).triangles.to_u64()
+    let caps = if cone { slices.to_u64() } else { slices.to_u64() * 2 }
+    let mesh = mesh_storage((sides + caps) * 3, sides + caps, false)
+    if mesh.vertex_count == 0 { return mesh }
+    if !par_expand(mut mesh, source, 0, 0.0) {
+        unload_mesh(move mesh)
+        return empty_mesh()
+    }
+
+    // Each disk has one triangle per slice. Emit it directly after the body
+    // to avoid merging the disks into another temporary indexed mesh.
+    if !cone {
+        let .Some(top) = Backend.par_disk(radius, slices, origin, [0.0, 0.0, 1.0]) else {
+            unload_mesh(move mesh)
+            return empty_mesh()
+        }
+        defer Backend.par_free(top)
+        Backend.par_rotate(top, -PI / 2.0, x_axis)
+        Backend.par_rotate(top, 90.0 * DEG2RAD, y_axis)
+        Backend.par_translate(top, 0.0, height, 0.0)
+        if !par_expand(mut mesh, top, sides * 3, 0.0) {
+            unload_mesh(move mesh)
+            return empty_mesh()
+        }
+    }
+    let .Some(bottom) = Backend.par_disk(radius, slices, origin, [0.0, 0.0, -1.0]) else {
+        unload_mesh(move mesh)
+        return empty_mesh()
+    }
+    defer Backend.par_free(bottom)
+    Backend.par_rotate(bottom, PI / 2.0, x_axis)
+    if !cone { Backend.par_rotate(bottom, -90.0 * DEG2RAD, y_axis) }
+    if !par_expand(mut mesh, bottom, (sides + caps - slices.to_u64()) * 3, 0.95) {
+        unload_mesh(move mesh)
+        return empty_mesh()
+    }
+    mesh
+}
+
+pub fn gen_mesh_cylinder(radius: f32, height: f32, slices: i32) -> Mesh needs { Backend } {
+    let mesh = mesh_capped_surface(radius, height, slices, false)
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+pub fn gen_mesh_cone(radius: f32, height: f32, slices: i32) -> Mesh needs { Backend } {
+    let mesh = mesh_capped_surface(radius, height, slices, true)
+    upload_mesh(mut mesh, false)
+    mesh
+}

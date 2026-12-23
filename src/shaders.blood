@@ -1,0 +1,146 @@
+// Ported from rcore.c. Pass .None to use raylib's default shader stage.
+namespace raylib
+
+@derive(Copy)
+pub struct Shader {
+    priv id: u32
+    priv locs: [i32; 32]
+}
+
+pub linear struct OwnedShader {
+    priv shader: Shader
+}
+
+pub fn shader_view(owner: OwnedShader) -> view Shader { owner.shader }
+
+pub fn shader_id(shader: Shader) -> u32 { shader.id }
+
+pub fn set_shader_location(mut owner: OwnedShader, slot: i32, location: i32) {
+    if slot >= 0 && slot < RL_MAX_SHADER_LOCATIONS { owner.shader.locs[slot.to_u64()] = location }
+}
+
+pub fn rl_get_shader_locs_default() -> [i32; 32] needs { Backend } {
+    let locs: [i32; 32] = [-1; 32]
+    Backend.default_locs(mut locs)
+    locs
+}
+
+pub fn begin_shader_mode(shader: Shader) needs { Backend } { rl_set_shader(shader.id, shader.locs) }
+pub fn end_shader_mode() needs { Backend } { rl_set_shader(rl_get_shader_id_default(), rl_get_shader_locs_default()) }
+
+pub fn is_shader_valid(shader: Shader) -> bool { shader.id > 0 }
+
+pub fn get_shader_location(shader: Shader, name: str) -> i32 needs { Backend } {
+    rl_get_location_uniform(shader.id, name)
+}
+
+pub fn get_shader_location_attrib(shader: Shader, name: str) -> i32 needs { Backend } {
+    rl_get_location_attrib(shader.id, name)
+}
+
+pub fn set_shader_value(shader: Shader, index: i32, value: [u32], kind: i32) needs { Backend } {
+    set_shader_value_v(shader, index, value, kind, 1)
+}
+
+pub fn set_shader_value_v(shader: Shader, index: i32, value: [u32], kind: i32, count: i32) needs { Backend } {
+    if index < 0 || count <= 0 || value.is_empty() { return }
+    rl_enable_shader(shader.id)
+    rl_set_uniform(index, value, kind, count)
+}
+
+pub fn set_shader_value_matrix(shader: Shader, index: i32, mat: Matrix) needs { Backend } {
+    if index < 0 { return }
+    rl_enable_shader(shader.id)
+    rl_set_uniform_matrix(index, mat)
+}
+
+pub fn set_shader_value_texture(shader: Shader, index: i32, texture: Texture) needs { Backend } {
+    if index < 0 { return }
+    rl_enable_shader(shader.id)
+    rl_set_uniform_sampler(index, texture.id)
+}
+
+priv fn shader_source(path: Option<str>) -> Option<str> needs { Backend } {
+    let .Some(s) = path else { return .None }
+    read_text(s)
+}
+
+pub fn load_shader(vs_file: Option<str>, fs_file: Option<str>) -> OwnedShader needs { Backend } {
+    load_shader_from_memory(shader_source(vs_file), shader_source(fs_file))
+}
+
+pub fn load_shader_from_memory(vs: Option<str>, fs: Option<str>) -> OwnedShader needs { Backend } {
+    OwnedShader { shader: build_shader(vs, fs) }
+}
+
+priv fn build_shader(vs: Option<str>, fs: Option<str>) -> Shader needs { Backend } {
+    let id = rl_load_shader_program(vs, fs)
+    if id != 0 && id == rl_get_shader_id_default() {
+        return Shader { id, locs: rl_get_shader_locs_default() }
+    }
+    let shader = Shader { id, locs: [-1; 32] }
+    if id == 0 { return shader }
+    shader.locs[SHADER_LOC_VERTEX_POSITION.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_POSITION)
+    shader.locs[SHADER_LOC_VERTEX_TEXCOORD01.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_TEXCOORD)
+    shader.locs[SHADER_LOC_VERTEX_TEXCOORD02.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_TEXCOORD2)
+    shader.locs[SHADER_LOC_VERTEX_NORMAL.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_NORMAL)
+    shader.locs[SHADER_LOC_VERTEX_TANGENT.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_TANGENT)
+    shader.locs[SHADER_LOC_VERTEX_COLOR.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_COLOR)
+    shader.locs[SHADER_LOC_VERTEX_BONEIDS.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_BONEINDICES)
+    shader.locs[SHADER_LOC_VERTEX_BONEWEIGHTS.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_BONEWEIGHTS)
+    shader.locs[SHADER_LOC_VERTEX_INSTANCETRANSFORM.to_u64()] = rl_get_location_attrib(id, RL_DEFAULT_SHADER_ATTRIB_NAME_INSTANCETRANSFORM)
+    shader.locs[SHADER_LOC_MATRIX_MVP.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_UNIFORM_NAME_MVP)
+    shader.locs[SHADER_LOC_MATRIX_VIEW.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_UNIFORM_NAME_VIEW)
+    shader.locs[SHADER_LOC_MATRIX_PROJECTION.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_UNIFORM_NAME_PROJECTION)
+    shader.locs[SHADER_LOC_MATRIX_MODEL.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_UNIFORM_NAME_MODEL)
+    shader.locs[SHADER_LOC_MATRIX_NORMAL.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_UNIFORM_NAME_NORMAL)
+    shader.locs[SHADER_LOC_MATRIX_BONETRANSFORMS.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_UNIFORM_NAME_BONEMATRICES)
+    shader.locs[SHADER_LOC_COLOR_DIFFUSE.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_UNIFORM_NAME_COLOR)
+    shader.locs[SHADER_LOC_MAP_DIFFUSE.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_SAMPLER2D_NAME_TEXTURE0)
+    shader.locs[SHADER_LOC_MAP_SPECULAR.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_SAMPLER2D_NAME_TEXTURE1)
+    shader.locs[SHADER_LOC_MAP_NORMAL.to_u64()] = rl_get_location_uniform(id, RL_DEFAULT_SHADER_SAMPLER2D_NAME_TEXTURE2)
+    shader
+}
+
+pub fn unload_shader(move owner: OwnedShader) needs { Backend } {
+    let OwnedShader { shader } = owner
+    release_shader(shader)
+}
+
+priv fn release_shader(shader: Shader) needs { Backend } {
+    if shader.id == rl_get_shader_id_default() && shader.id != 0 { return }
+    if shader.id > 0 { rl_unload_shader_program(shader.id) }
+}
+
+pub fn load_vr_stereo_config(device: VrDeviceInfo) -> VrStereoConfig needs { Backend } {
+    let aspect = device.h_resolution.to_f32()*0.5/device.v_resolution.to_f32()
+    let shift = (device.h_screen_size*0.25 - device.lens_separation_distance*0.5)/device.h_screen_size
+    let radius = std.f32.abs(-1.0 - 4.0*shift)
+    let r2 = radius*radius
+    let k = device.lens_distortion_values
+    let distortion = k[0] + k[1]*r2 + k[2]*r2*r2 + k[3]*r2*r2*r2
+    let fovy = 2.0*std.f32.atan2(device.v_screen_size*0.5*distortion, device.eye_to_screen_distance)
+    let projection = matrix_perspective(fovy, aspect, rl_get_cull_distance_near(), rl_get_cull_distance_far())
+    let half_ipd = device.interpupillary_distance*0.5
+    VrStereoConfig {
+        projection: [
+            matrix_multiply(projection, matrix_translate(4.0*shift, 0.0, 0.0))
+            matrix_multiply(projection, matrix_translate(-4.0*shift, 0.0, 0.0))
+        ]
+        view_offset: [matrix_translate(half_ipd, 0.075, 0.045), matrix_translate(-half_ipd, 0.075, 0.045)]
+        left_lens_center: [0.25 + shift, 0.5]
+        right_lens_center: [0.75 - shift, 0.5]
+        left_screen_center: [0.25, 0.5]
+        right_screen_center: [0.75, 0.5]
+        scale: [0.25/distortion, 0.5*aspect/distortion]
+        scale_in: [4.0, 2.0/aspect]
+    }
+}
+
+pub fn begin_vr_stereo_mode(config: VrStereoConfig) needs { Backend } {
+    rl_enable_stereo_render()
+    rl_set_matrix_projection_stereo(config.projection[0], config.projection[1])
+    rl_set_matrix_view_offset_stereo(config.view_offset[0], config.view_offset[1])
+}
+
+pub fn end_vr_stereo_mode() needs { Backend } { rl_disable_stereo_render() }

@@ -1,0 +1,82 @@
+// CPU text drawing adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+pub fn image_text(text: str, font_size: i32, color: Color) -> Image needs { Backend } {
+    let size = std.num.max(font_size, 10)
+    let font = get_font_default()
+    defer unload_font(move font)
+    image_text_ex(font, text, size.to_f32(), (size/10).to_f32(), color)
+}
+
+/// Render glyphs at their native size before scaling the completed image.
+pub fn image_text_ex(font: Font, text: str, font_size: f32, spacing: f32, tint: Color) -> Image needs { Backend } {
+    if !is_font_valid(font) || font_size <= 0.0 || text.is_empty() { return empty_image() }
+    let base = font.base_size.to_f32()
+    let metrics = TextMetrics {}
+    for c in text.chars() { measure_character(mut metrics, font, c.to_i32()) }
+    let width = text_dimensions(metrics, font.base_size, base, spacing).x.to_i32_sat()
+    let step = base + Backend.text_line_spacing().to_f32()*base/font_size
+    let height = (base + (metrics.breaks.to_f32()*step).trunc()).to_i32_sat()
+    let out = gen_image_color(width, height, BLANK)
+    if !has_pixels(out) { return out }
+    let x: i64 = 0
+    let y: i64 = 0
+    let line: i32 = 0
+    let origin = Vector2 { x: 0.0, y: 0.0 }
+    for c in text.chars() {
+        if c == '\n' {
+            line += 1
+            y = (line.to_f32()*step).to_i32_sat().to_i64()
+            x = 0
+            continue
+        }
+        let i = get_glyph_index(font, c.to_i32()).to_u64()
+        let glyph = font.glyphs[i]
+        let rec = font.recs[i]
+        if c != ' ' && c != '\t' {
+            let from = image_rect(0, 0, glyph.image.width, glyph.image.height)
+            let to = Rectangle {
+                x: (x + glyph.offset_x.to_i64()).to_f32()
+                y: (y + glyph.offset_y.to_i64()).to_f32()
+                width: rec.width
+                height: rec.height
+            }
+            image_draw_image_pro(mut out, glyph.image, from, to, origin, 0.0, tint)
+        }
+        if glyph.advance_x == 0 { x += (rec.width + spacing).to_i32_sat().to_i64() }
+        else { x += glyph.advance_x.to_i64() + spacing.to_i32_sat().to_i64() }
+    }
+    if font_size != base {
+        let scale = font_size/base
+        let w = (width.to_f32()*scale).to_i32_sat()
+        let h = (height.to_f32()*scale).to_i32_sat()
+        if w <= 0 || h <= 0 || get_pixel_data_size(w, h, out.format) == 0 {
+            return empty_image()
+        }
+        if font.built_in { image_resize_nn(mut out, w, h) }
+        else { image_resize(mut out, w, h) }
+    }
+    out
+}
+
+pub fn image_draw_text_pro(mut dst: Image, font: Font, text: str, position: Vector2, origin: Vector2, rotation: f32, font_size: f32, spacing: f32, tint: Color) needs { Backend } {
+    let letters = image_text_ex(font, text, font_size, spacing, tint)
+    let from = image_rect(0, 0, letters.width, letters.height)
+    let to = Rectangle { x: position.x, y: position.y, width: from.width, height: from.height }
+    image_draw_image_pro(mut dst, letters, from, to, origin, rotation, WHITE)
+}
+
+pub fn image_draw_text_ex(mut dst: Image, font: Font, text: str, position: Vector2, font_size: f32, spacing: f32, tint: Color) needs { Backend } {
+    image_draw_text_pro(mut dst, font, text, position, Vector2 { x: 0.0, y: 0.0 }, 0.0, font_size, spacing, tint)
+}
+
+pub fn image_draw_text(mut dst: Image, text: str, pos_x: i32, pos_y: i32, font_size: i32, color: Color) needs { Backend } {
+    if default_font_texture().id == 0 {
+        if !is_window_ready() { return }
+        Backend.load_font_default()
+    }
+    let at = Vector2 { x: pos_x.to_f32(), y: pos_y.to_f32() }
+    let font = get_font_default()
+    defer unload_font(move font)
+    image_draw_text_ex(mut dst, font, text, at, font_size.to_f32(), 1.0, color)
+}

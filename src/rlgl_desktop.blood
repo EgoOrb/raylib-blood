@@ -1,0 +1,157 @@
+// Ported from rlgl.h for the Linux OpenGL 3.3 core profile. libGL dispatches
+// these calls to the current desktop context.
+namespace raylib
+
+priv const GL_BLEND: u32 = 0x0be2
+priv const GL_DEPTH_TEST: u32 = 0x0b71
+priv const GL_CULL_FACE: u32 = 0x0b44
+priv const GL_SCISSOR_TEST: u32 = 0x0c11
+priv const GL_LINE_SMOOTH: u32 = 0x0b20
+priv const GL_FRONT_AND_BACK: u32 = 0x0408
+priv const GL_FILL: u32 = 0x1b02
+priv const GL_FRAMEBUFFER: u32 = 0x8d40
+priv const GL_DRAW_FRAMEBUFFER_BINDING: u32 = 0x8ca6
+priv const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8cd5
+priv const GL_COLOR_BUFFER_BIT: u32 = 0x4000
+priv const GL_DEPTH_BUFFER_BIT: u32 = 0x0100
+
+pub fn rl_viewport(x: i32, y: i32, width: i32, height: i32) needs { Backend } {
+    Backend.gl_viewport(x, y, width, height)
+}
+
+pub fn rl_enable_color_blend() needs { Backend } { Backend.gl_enable(GL_BLEND) }
+pub fn rl_disable_color_blend() needs { Backend } { Backend.gl_disable(GL_BLEND) }
+pub fn rl_enable_depth_test() needs { Backend } { Backend.gl_enable(GL_DEPTH_TEST) }
+pub fn rl_disable_depth_test() needs { Backend } { Backend.gl_disable(GL_DEPTH_TEST) }
+pub fn rl_enable_depth_mask() needs { Backend } { Backend.gl_depth_mask(true) }
+pub fn rl_disable_depth_mask() needs { Backend } { Backend.gl_depth_mask(false) }
+pub fn rl_enable_backface_culling() needs { Backend } { Backend.gl_enable(GL_CULL_FACE) }
+pub fn rl_disable_backface_culling() needs { Backend } { Backend.gl_disable(GL_CULL_FACE) }
+pub fn rl_color_mask(r: bool, g: bool, b: bool, a: bool) needs { Backend } { Backend.gl_color_mask(r, g, b, a) }
+
+pub fn rl_set_cull_face(mode: i32) needs { Backend } {
+    if mode == RL_CULL_FACE_FRONT { Backend.gl_cull_face(0x0404) }
+    else if mode == RL_CULL_FACE_BACK { Backend.gl_cull_face(0x0405) }
+}
+
+pub fn rl_enable_scissor_test() needs { Backend } { Backend.gl_enable(GL_SCISSOR_TEST) }
+pub fn rl_disable_scissor_test() needs { Backend } { Backend.gl_disable(GL_SCISSOR_TEST) }
+pub fn rl_scissor(x: i32, y: i32, width: i32, height: i32) needs { Backend } {
+    Backend.gl_scissor(x, y, width, height)
+}
+
+pub fn rl_enable_wire_mode() needs { Backend } { Backend.gl_polygon(GL_FRONT_AND_BACK, 0x1b01) }
+pub fn rl_disable_wire_mode() needs { Backend } { Backend.gl_polygon(GL_FRONT_AND_BACK, GL_FILL) }
+pub fn rl_enable_point_mode() needs { Backend } {
+    Backend.gl_polygon(GL_FRONT_AND_BACK, 0x1b00)
+    Backend.gl_enable(0x8642) // GL_PROGRAM_POINT_SIZE
+}
+pub fn rl_disable_point_mode() needs { Backend } { Backend.gl_polygon(GL_FRONT_AND_BACK, GL_FILL) }
+pub fn rl_set_point_size(size: f32) needs { Backend } { Backend.gl_point_size(size) }
+pub fn rl_set_line_width(width: f32) needs { Backend } { Backend.gl_line_width(width) }
+pub fn rl_get_point_size() -> f32 needs { Backend } {
+    let size: f32 = 1.0
+    Backend.gl_get_float(0x0b11, mut size)
+    size
+}
+pub fn rl_get_line_width() -> f32 needs { Backend } {
+    let width: f32 = 1.0
+    Backend.gl_get_float(0x0b21, mut width)
+    width
+}
+pub fn rl_enable_smooth_lines() needs { Backend } { Backend.gl_enable(GL_LINE_SMOOTH) }
+pub fn rl_disable_smooth_lines() needs { Backend } { Backend.gl_disable(GL_LINE_SMOOTH) }
+
+pub fn rl_clear_color(r: u8, g: u8, b: u8, a: u8) needs { Backend } {
+    Backend.gl_clear_color(r.to_f32()/255.0, g.to_f32()/255.0, b.to_f32()/255.0, a.to_f32()/255.0)
+}
+
+pub fn rl_clear_screen_buffers() needs { Backend } {
+    Backend.gl_clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+}
+
+pub fn rl_check_errors() needs { Backend } {
+    while true {
+        let error = Backend.gl_error()
+        if error == 0 { break }
+        let message = match error {
+            0x0500 => "GL_INVALID_ENUM"
+            0x0501 => "GL_INVALID_VALUE"
+            0x0502 => "GL_INVALID_OPERATION"
+            0x0503 => "GL_STACK_OVERFLOW"
+            0x0504 => "GL_STACK_UNDERFLOW"
+            0x0505 => "GL_OUT_OF_MEMORY"
+            0x0506 => "GL_INVALID_FRAMEBUFFER_OPERATION"
+            _ => "GL error $error"
+        }
+        trace_log(LOG_WARNING, message)
+    }
+}
+
+pub fn rl_active_texture_slot(slot: i32) needs { Backend } {
+    if slot >= 0 { Backend.gl_active_texture(0x84c0 + slot.to_u32()) }
+}
+pub fn rl_enable_texture(id: u32) needs { Backend } { Backend.gl_bind_texture(GL_TEXTURE_2D, id) }
+pub fn rl_disable_texture() needs { Backend } { Backend.gl_bind_texture(GL_TEXTURE_2D, 0) }
+pub fn rl_enable_texture_cubemap(id: u32) needs { Backend } { Backend.gl_bind_texture(GL_TEXTURE_CUBE_MAP, id) }
+pub fn rl_disable_texture_cubemap() needs { Backend } { Backend.gl_bind_texture(GL_TEXTURE_CUBE_MAP, 0) }
+pub fn rl_unload_texture(id: u32) needs { Backend } { Backend.gl_delete_textures(1, [id]) }
+pub fn rl_enable_shader(id: u32) needs { Backend } { Backend.gl_use_program(id) }
+pub fn rl_disable_shader() needs { Backend } { Backend.gl_use_program(0) }
+pub fn rl_unload_shader(id: u32) needs { Backend } { Backend.gl_delete_shader(id) }
+pub fn rl_unload_shader_program(id: u32) needs { Backend } { Backend.gl_delete_program(id) }
+
+pub fn rl_get_location_uniform(id: u32, name: str) -> i32 needs { Backend } {
+    provide { std.mem.Arena } { Backend.gl_find_uniform(id, as_cstr(name)) }
+}
+pub fn rl_get_location_attrib(id: u32, name: str) -> i32 needs { Backend } {
+    provide { std.mem.Arena } { Backend.gl_find_attrib(id, as_cstr(name)) }
+}
+pub fn rl_set_uniform_matrix(loc_index: i32, mat: Matrix) needs { Backend } {
+    Backend.gl_matrix4(loc_index, 1, false, matrix_to_float(mat))
+}
+
+pub fn rl_enable_framebuffer(id: u32) needs { Backend } { Backend.gl_bind_fb(GL_FRAMEBUFFER, id) }
+pub fn rl_disable_framebuffer() needs { Backend } { Backend.gl_bind_fb(GL_FRAMEBUFFER, 0) }
+pub fn rl_bind_framebuffer(target: u32, framebuffer: u32) needs { Backend } { Backend.gl_bind_fb(target, framebuffer) }
+pub fn rl_get_active_framebuffer() -> u32 needs { Backend } {
+    let id: i32 = 0
+    Backend.gl_get_integer(GL_DRAW_FRAMEBUFFER_BINDING, mut id)
+    id.to_u32()
+}
+pub fn rl_load_framebuffer() -> u32 needs { Backend } {
+    if !Backend.gl_texture_caps().ready { return 0 }
+    let id: u32 = 0
+    Backend.gl_gen_fb(1, mut id)
+    rl_disable_framebuffer()
+    id
+}
+pub fn rl_framebuffer_complete(id: u32) -> bool needs { Backend } {
+    rl_enable_framebuffer(id)
+    let status = Backend.gl_fb_status(GL_FRAMEBUFFER)
+    rl_disable_framebuffer()
+    status == GL_FRAMEBUFFER_COMPLETE
+}
+pub fn rl_active_draw_buffers(count: i32) needs { Backend } {
+    if count <= 0 || count > 8 { return }
+    let attachments: [u32; 8] = [0; 8]
+    for i in 0..8 { attachments[i] = GL_COLOR_ATTACHMENT0 + i.to_u32() }
+    Backend.gl_draw_buffers(count, attachments)
+}
+pub fn rl_blit_framebuffer(src_x: i32, src_y: i32, src_width: i32, src_height: i32,
+                           dst_x: i32, dst_y: i32, dst_width: i32, dst_height: i32, buffer_mask: i32) needs { Backend } {
+    Backend.gl_blit(src_x, src_y, src_width, src_height, dst_x, dst_y, dst_width, dst_height,
+        buffer_mask, RL_TEXTURE_FILTER_NEAREST)
+}
+
+pub fn rl_set_uniform_matrices(loc_index: i32, matrices: [Matrix]) needs { Backend } {
+    // raylib's Matrix records place rows consecutively in C memory.
+    Backend.gl_matrix_array(loc_index, matrices.len().to_i32(), true, matrices)
+}
+
+pub fn rlgl_init(width: i32, height: i32) needs { Backend } {
+    if width <= 0 || height <= 0 || Backend.gl_texture_caps().ready { return }
+    if Backend.window().is_some() { Backend.gl_open(width, height) }
+}
+
+pub fn rlgl_close() needs { Backend } { Backend.gl_close() }

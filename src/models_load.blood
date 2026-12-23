@@ -1,0 +1,192 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+// A decoded object is a temporary native snapshot. Each channel is copied once
+// into an owned vector before the decoder's allocations are released.
+@repr(C) @derive(Copy)
+priv struct ModelInfo {
+    mesh_count: i32
+    material_count: i32
+    bone_count: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct MeshInfo {
+    vertex_count: i32
+    triangle_count: i32
+    channels: u32
+}
+
+priv fn decode_model(path: str) -> Option<std.ffi.MutPtr<RawModel>> needs { Backend } {
+    provide { std.mem.Arena } {
+        let file = as_cstr(path)
+        if is_file_extension(path, ".obj") { return Backend.decode_obj(file) }
+        if is_file_extension(path, ".iqm") { return Backend.decode_iqm(file) }
+        if is_file_extension(path, ".gltf;.glb") { return Backend.decode_gltf(file) }
+        if is_file_extension(path, ".vox") { return Backend.decode_vox(file) }
+        if is_file_extension(path, ".m3d") { return Backend.decode_m3d(file) }
+        .None
+    }
+}
+
+priv fn decoded_floats(raw: std.ffi.Ptr<RawMesh>, channel: i32, count: u64) -> Vec<f32> needs { Backend } {
+    let values: Vec<f32> = Vec.filled(count, 0.0)
+    if !Backend.model_floats(raw, channel, mut values) { return [] }
+    values
+}
+
+priv fn decoded_mesh(raw: std.ffi.Ptr<RawMesh>) -> Mesh needs { Backend } {
+    let info = Backend.mesh_info(raw)
+    if info.vertex_count <= 0 || info.vertex_count > std.i32.MAX / 16 ||
+        info.triangle_count < 0 || info.triangle_count > std.i32.MAX / 6 { return empty_mesh() }
+    let n = info.vertex_count.to_u64()
+    let data = MeshData { vertices: decoded_floats(raw, 0, 3*n) }
+    if (info.channels & (1 << 1)) != 0 { data.texcoords = decoded_floats(raw, 1, 2*n) }
+    if (info.channels & (1 << 2)) != 0 { data.normals = decoded_floats(raw, 2, 3*n) }
+    if (info.channels & (1 << 4)) != 0 { data.tangents = decoded_floats(raw, 4, 4*n) }
+    if (info.channels & (1 << 5)) != 0 { data.texcoords2 = decoded_floats(raw, 5, 2*n) }
+    if (info.channels & (1 << 8)) != 0 { data.bone_weights = decoded_floats(raw, 8, 4*n) }
+    if (info.channels & (1 << 3)) != 0 { data.colors = Vec.zeroed_u8(4*n) }
+    if (info.channels & (1 << 7)) != 0 { data.bone_indices = Vec.zeroed_u8(4*n) }
+    if !Backend.model_colors(raw, mut data.colors, mut data.bone_indices) { return empty_mesh() }
+    if (info.channels & (1 << 6)) != 0 {
+        data.indices = Vec.filled(info.triangle_count.to_u64()*3, 0)
+        if !Backend.model_indices(raw, mut data.indices) { return empty_mesh() }
+    }
+    let mesh = mesh_from_data(move data)
+    if mesh.vertex_count == 0 { return mesh }
+    if (info.channels & (1 << 9)) != 0 { mesh.anim_vertices = decoded_floats(raw, 9, 3*n) }
+    if (info.channels & (1 << 10)) != 0 { mesh.anim_normals = decoded_floats(raw, 10, 3*n) }
+    mesh
+}
+
+priv fn identity_pose() -> Transform {
+    Transform { translation: vector3_zero(), rotation: quaternion_identity(), scale: vector3_one() }
+}
+
+priv fn decoded_skeleton(mut model: Model, raw: std.ffi.MutPtr<RawModel>, count: u64) needs { Backend } {
+    if count == 0 || count > std.i32.MAX.to_u64() / 64 { return }
+    let bones = Vec.filled(count, BoneInfo { name: [0; 32], parent: -1 })
+    let bind = Vec.filled(count, identity_pose())
+    let poses = Vec.filled(count, identity_pose())
+    let matrices = Vec.filled(count, matrix_identity())
+    if !Backend.model_skeleton(raw, mut bones, mut bind, mut poses, mut matrices) { return }
+    model.skeleton = ModelSkeleton { bones, bind_pose: bind }
+    model.current_pose = poses
+    model.bone_matrices = matrices
+}
+
+/// Decode a model and upload each mesh. Models without materials receive a default material.
+pub fn load_model(file_name: str) -> Model needs { Backend } {
+    let model = empty_model()
+    if decode_model(file_name) is .Some(raw) {
+        defer Backend.release_decoded_model(raw)
+        let info = Backend.model_info(raw)
+        if info.material_count > 0 {
+            // A glTF texture can appear in more than one map or material.
+            // Assign one owner per GL id for the full lifetime of the model.
+            let owned: Set<u32> = Set.new()
+            let default_id = rl_get_texture_id_default()
+            for i in 0..info.material_count {
+                let material = load_material_default()
+                Backend.model_material(raw, i, mut material.maps, mut material.params)
+                for map in material.maps {
+                    let texture = map.texture
+                    if texture.id != 0 && texture.id != default_id && owned.insert(texture.id) {
+                        material.owned_textures.push_linear(OwnedTexture { texture })
+                    }
+                }
+                model.materials.push_linear(move material)
+            }
+        }
+        if info.mesh_count > 0 {
+            for i in 0..info.mesh_count {
+                let index: i32 = 0
+                let .Some(source) = Backend.model_mesh_at(raw, i, mut index) else { continue }
+                let mesh = decoded_mesh(source)
+                upload_mesh(mut mesh, false)
+                model.meshes.push_linear(move mesh)
+                model.mesh_material.push(if index >= 0 && index < info.material_count { index } else { 0 })
+            }
+        }
+        decoded_skeleton(mut model, raw, info.bone_count.to_u64())
+    }
+    if model.materials.len() == 0 { model.materials.push_linear(load_material_default()) }
+    model
+}
+
+/// Load animation clips from IQM, glTF or M3D into contiguous, frame-major vectors.
+pub fn load_model_animations(file_name: str) -> Vec<ModelAnimation> needs { Backend } {
+    let count: i32 = 0
+    let clips: Option<std.ffi.MutPtr<RawModelAnimation>> = provide { std.mem.Arena } {
+        let file = as_cstr(file_name)
+        if is_file_extension(file_name, ".iqm") { Backend.animations_iqm(file, mut count) }
+        else if is_file_extension(file_name, ".gltf;.glb") { Backend.animations_gltf(file, mut count) }
+        else if is_file_extension(file_name, ".m3d") { Backend.animations_m3d(file, mut count) }
+        else { .None }
+    }
+    let .Some(data) = clips else { return [] }
+    defer Backend.release_decoded_animations(data, count)
+    let result: Vec<ModelAnimation> = []
+    for i in 0..std.num.max(count, 0) {
+        let .Some(clip) = Backend.animation_at(data, count, i) else { continue }
+        let name: [u8; 32] = [0; 32]
+        let bone_count: u32 = 0
+        let keyframe_count = Backend.animation_info(clip, mut name, mut bone_count)
+        if keyframe_count <= 0 || bone_count == 0 { continue }
+        let length = bone_count.to_u64()*keyframe_count.to_u64()
+        if length > std.i32.MAX.to_u64() / std.mem.size_of<Transform>() { continue }
+        let poses = Vec.filled(length, identity_pose())
+        if Backend.animation_values(clip, mut poses) {
+            result.push(ModelAnimation {
+                name, bone_count, keyframe_count, keyframe_poses: poses
+            })
+        }
+    }
+    result
+}
+
+@repr(C) @derive(Copy)
+priv struct MtlLibrary { opaque: u8 }
+
+@repr(C) @derive(Copy)
+priv struct MtlValues {
+    diffuse: [f32; 3]
+    specular: [f32; 3]
+    emission: [f32; 3]
+    shininess: f32
+}
+
+priv fn mtl_color(values: [f32; 3]) -> Color {
+    color_from_normalized(Vector4 { x: values[0], y: values[1], z: values[2], w: 1.0 })
+}
+
+priv fn mtl_material(data: std.ffi.MutPtr<MtlLibrary>, count: u32, i: u32) -> Material needs { Backend } {
+    let source = Backend.mtl_values(data, count, i)
+    let material = load_material_default()
+    let channels: [i32; 4] = [MATERIAL_MAP_DIFFUSE, MATERIAL_MAP_SPECULAR, MATERIAL_MAP_NORMAL, MATERIAL_MAP_HEIGHT]
+    for channel in channels {
+        let path = from_cstr(Backend.mtl_path(data, count, i, channel))
+        if !path.is_empty() { own_material_texture(mut material, channel, load_texture(path)) }
+        else if channel == MATERIAL_MAP_DIFFUSE {
+            material.maps[channel.to_u64()].color = mtl_color(source.diffuse)
+        }
+    }
+    material.maps[MATERIAL_MAP_SPECULAR.to_u64()].color = mtl_color(source.specular)
+    material.maps[MATERIAL_MAP_NORMAL.to_u64()].color = WHITE
+    material.maps[MATERIAL_MAP_NORMAL.to_u64()].value = source.shininess
+    material.maps[MATERIAL_MAP_EMISSION.to_u64()].color = mtl_color(source.emission)
+    material
+}
+
+/// Decode a Wavefront material library. Release the collection with unload_materials.
+pub fn load_materials(file_name: str) -> Vec<Material> needs { Backend } {
+    let materials = Vec.new_linear<Material>()
+    if !is_file_extension(file_name, ".mtl") { return materials }
+    let count: u32 = 0
+    let source = provide { std.mem.Arena } { Backend.decode_mtl(as_cstr(file_name), mut count) }
+    let .Some(data) = source else { return materials }
+    defer Backend.free_mtl(data, count)
+    for i in 0..count { materials.push_linear(mtl_material(data, count, i)) }
+    materials
+}

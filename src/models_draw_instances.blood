@@ -1,0 +1,116 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+pub fn draw_billboard(camera: Camera3D, texture: Texture, position: Vector3,
+    scale: f32, tint: Color) needs { Backend } {
+    let source = Rectangle { x: 0.0, y: 0.0, width: texture.width.to_f32(), height: texture.height.to_f32() }
+    let size = Vector2 { x: scale * std.f32.abs(source.width / source.height), y: scale }
+    draw_billboard_rec(camera, texture, source, position, size, tint)
+}
+
+pub fn draw_billboard_rec(camera: Camera3D, texture: Texture, rec: Rectangle, position: Vector3,
+    size: Vector2, tint: Color) needs { Backend } {
+    let up = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    draw_billboard_pro(camera, texture, rec, position, up, size, vector2_scale(size, 0.5), 0.0, tint)
+}
+
+priv fn billboard_corners(camera: Camera3D, mut source: Rectangle, position: Vector3, up: Vector3,
+    size: Vector2, origin: Vector2, rotation: f32) -> [Vector3; 4] {
+    let m = get_camera_view_matrix(camera)
+    let right = vector3_scale(Vector3 { x: m.m0, y: m.m4, z: m.m8 }, size.x)
+    let vertical = vector3_scale(up, size.y)
+    let pivot = origin
+    // Negative dimensions flip texture coordinates and preserve vertex winding.
+    if size.x < 0.0 {
+        source.x -= size.x
+        source.width = -source.width
+        right = vector3_negate(right)
+        pivot.x = -pivot.x
+    }
+    if size.y < 0.0 {
+        source.y -= size.y
+        source.height = -source.height
+        vertical = vector3_negate(vertical)
+        pivot.y = -pivot.y
+    }
+    let forward = vector3_cross_product(right, vertical)
+    let dx = vector3_scale(vector3_normalize(right), pivot.x)
+    let dy = vector3_scale(vector3_normalize(vertical), pivot.y)
+    let center = vector3_add(dx, dy)
+    let points: [Vector3; 4] = [vector3_zero(), right, vector3_add(vertical, right), vertical]
+    for point in mut points {
+        point = vector3_subtract(point, center)
+        if rotation != 0.0 { point = vector3_rotate_by_axis_angle(point, forward, rotation * DEG2RAD) }
+        point = vector3_add(point, position)
+    }
+    points
+}
+
+/// Draw a texture region facing the camera, with a pivot in billboard units and rotation in degrees.
+pub fn draw_billboard_pro(camera: Camera3D, texture: Texture, rec: Rectangle, position: Vector3,
+    up: Vector3, size: Vector2, origin: Vector2, rotation: f32, tint: Color) needs { Backend } {
+    let source = rec
+    let points = billboard_corners(camera, mut source, position, up, size, origin, rotation)
+    let left = source.x / texture.width.to_f32()
+    let right = (source.x + source.width) / texture.width.to_f32()
+    let top = source.y / texture.height.to_f32()
+    let bottom = (source.y + source.height) / texture.height.to_f32()
+
+    rl_set_texture(texture.id)
+    model_begin(RL_QUADS, tint)
+    rl_tex_coord2f(left, bottom)
+    model_vertex(points[0])
+    rl_tex_coord2f(right, bottom)
+    model_vertex(points[1])
+    rl_tex_coord2f(right, top)
+    model_vertex(points[2])
+    rl_tex_coord2f(left, top)
+    model_vertex(points[3])
+    rl_end()
+    rl_set_texture(0)
+}
+
+pub fn draw_model(model: Model, position: Vector3, scale: f32, tint: Color) needs { Backend } {
+    let size = Vector3 { x: scale, y: scale, z: scale }
+    let axis = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    draw_model_ex(model, position, axis, 0.0, size, tint)
+}
+
+priv fn model_transform(model: Matrix, position: Vector3, axis: Vector3, angle: f32, scale: Vector3) -> Matrix {
+    let scaling = matrix_scale(scale.x, scale.y, scale.z)
+    let rotation = matrix_rotate(axis, angle * DEG2RAD)
+    let translation = matrix_translate(position.x, position.y, position.z)
+    let local = matrix_multiply(matrix_multiply(scaling, rotation), translation)
+    matrix_multiply(model, local)
+}
+
+/// Apply the instance transform, tint each mesh for this draw and upload its skinning matrices.
+pub fn draw_model_ex(model: Model, position: Vector3, rotation_axis: Vector3, rotation_angle: f32,
+    scale: Vector3, tint: Color) needs { Backend } {
+    let transform = model_transform(model.transform, position, rotation_axis, rotation_angle, scale)
+    for i in 0..model.meshes.len() {
+        let index = model.mesh_material[i]
+        if index < 0 || index.to_u64() >= model.materials.len() { continue }
+        let material = model.materials[index.to_u64()]
+        if !is_material_valid(material) { continue }
+        let loc = material.shader.locs[SHADER_LOC_MATRIX_BONETRANSFORMS.to_u64()]
+        if loc >= 0 && !model.bone_matrices.is_empty() {
+            rl_enable_shader(material.shader.id)
+            rl_set_uniform_matrices(loc, model.bone_matrices)
+        }
+        render_mesh(model.meshes[i], material, transform, [], tint)
+    }
+}
+
+pub fn draw_model_wires(model: Model, position: Vector3, scale: f32, tint: Color) needs { Backend } {
+    rl_enable_wire_mode()
+    draw_model(model, position, scale, tint)
+    rl_disable_wire_mode()
+}
+
+pub fn draw_model_wires_ex(model: Model, position: Vector3, rotation_axis: Vector3, rotation_angle: f32,
+    scale: Vector3, tint: Color) needs { Backend } {
+    rl_enable_wire_mode()
+    draw_model_ex(model, position, rotation_axis, rotation_angle, scale, tint)
+    rl_disable_wire_mode()
+}

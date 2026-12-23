@@ -1,0 +1,171 @@
+// Adapted from raylib's rshapes.c. See LICENSE for the original notice.
+namespace raylib
+
+// A sector stroke consists of an annulus and two radial caps. Each cap meets
+// the polygonal arc along an edge, usually between two sampled angles.
+@derive(Copy)
+priv struct SectorCaps {
+    start: Vector2
+    start_tip: Vector2
+    start_join: Vector2
+    end: Vector2
+    end_tip: Vector2
+    end_join: Vector2
+    tip_steps: u64 = 0
+    split_join: bool = false
+    join_steps: u64 = 0
+}
+
+priv fn shape_stroke_delta(arc: ShapeArc, radius: f32, thick: f32) -> f32 {
+    let apothem = radius*(DEG2RAD*((arc.end - arc.start)*0.5)/arc.count.to_f32()).cos()
+    thick*(radius/apothem)
+}
+
+// Work in the frame of the start radius, intersecting the chord with y=thick.
+// Mirror the interpolation parameter for the cap at the opposite end.
+priv fn sector_chord(center: Vector2, radius: f32, thick: f32, arc: ShapeArc, steps: u64) -> (Vector2, Vector2) {
+    let a = arc.step*steps.to_f32()
+    let b = arc.step*(steps + 1).to_f32()
+    let y0 = (a*DEG2RAD).sin()*radius
+    let y1 = (b*DEG2RAD).sin()*radius
+    let t = if y0 == y1 { 0.0 } else { (y0 - thick)/(y0 - y1) }
+    let left = shape_lerp(shape_arc_point(center, radius, arc.start + a),
+        shape_arc_point(center, radius, arc.start + b), t)
+    let right = shape_lerp(shape_arc_point(center, radius, arc.end - a),
+        shape_arc_point(center, radius, arc.end - b), t)
+    (left, right)
+}
+
+priv fn sector_inside_caps(center: Vector2, inner: f32, thick: f32, arc: ShapeArc) -> Option<SectorCaps> {
+    let angle = RAD2DEG*(thick/inner).asin()
+    if angle/arc.step >= arc.count.to_f32() { return .None }
+    let tip_steps = (angle/arc.step).to_u32_sat().to_u64()
+    let tips = sector_chord(center, inner, thick, arc, tip_steps)
+    let half = ((arc.end - 90.0) - (arc.start + 90.0))*0.5
+    let length = thick/(DEG2RAD*half).cos()
+    let start = shape_arc_point(center, inner, arc.start)
+    let end = shape_arc_point(center, inner, arc.end)
+    if half < 90.0 && length <= inner {
+        let join = shape_arc_point(center, length, (arc.end + arc.start)*0.5)
+        let a = vector2_subtract(tips.0, center)
+        let b = vector2_subtract(join, center)
+        let det = a.x*b.y - a.y*b.x
+        if std.f32.atan2(det, a.x*b.x + a.y*b.y) < 0.0 { return .None }
+        return .Some(SectorCaps {
+            start, end, start_tip: tips.0, end_tip: tips.1, start_join: join, end_join: join, tip_steps
+        })
+    }
+    // A very narrow sector fills completely. For a reflex angle the two
+    // cap edges can instead touch the far side of the circle independently.
+    if arc.end - arc.start <= 180.0 { return .None }
+    let join_steps = ((180.0 - angle)/arc.step).to_u32_sat().to_u64()
+    let joins = sector_chord(center, inner, thick, arc, join_steps)
+    .Some(SectorCaps {
+        start, end, start_tip: tips.0, end_tip: tips.1, start_join: joins.0, end_join: joins.1,
+        tip_steps, split_join: true, join_steps
+    })
+}
+
+priv fn sector_outside_caps(center: Vector2, outer: f32, thick: f32, arc: ShapeArc) -> SectorCaps {
+    let half = ((arc.end + 90.0) - (arc.start - 90.0))*0.5
+    let length = thick/(DEG2RAD*half).cos()
+    let join = shape_arc_point(center, length, 180.0 + (arc.end + arc.start)*0.5)
+    let left = shape_arc_point(center, outer, arc.start)
+    let right = shape_arc_point(center, outer, arc.end)
+    let rotation = -DEG2RAD*arc.start
+    let zero = shape_point(0.0, 0.0)
+    let local = vector2_rotate(vector2_subtract(join, center), rotation)
+    let a = vector2_rotate(vector2_subtract(left, center), rotation)
+    let b = vector2_rotate(shape_arc_point(zero, outer, arc.start + arc.step), rotation)
+    let length_to_edge = a.x + ((local.y - a.y)/(a.y - b.y))*(a.x - b.x) - local.x
+    let first = shape_arc_point(join, length_to_edge, arc.start)
+    let last = shape_arc_point(join, length_to_edge, arc.end)
+    if length_to_edge < 0.0 {
+        // The two extended chords meet before the cap edges. Rotate into the
+        // frame of the first chord and find the intersection along its x-axis.
+        let c = vector2_rotate(vector2_subtract(right, center), rotation)
+        let d = vector2_rotate(shape_arc_point(zero, outer, arc.end - arc.step), rotation)
+        let ab = vector2_subtract(a, b)
+        let theta = -std.f32.atan2(ab.y, ab.x)
+        let edge = vector2_rotate(ab, theta)
+        let p = vector2_rotate(vector2_subtract(c, b), theta)
+        let q = vector2_rotate(vector2_subtract(d, b), theta)
+        let tip = vector2_rotate(shape_point(local.x + length_to_edge - b.x, local.y - b.y), theta)
+        let target = p.x + (-p.y/(p.y - q.y))*(p.x - q.x)
+        let t = (tip.x - target)/(tip.x - edge.x)
+        let intersection = shape_lerp(first, left, t)
+        return SectorCaps {
+            start: intersection, end: intersection, start_tip: intersection, end_tip: intersection,
+            start_join: left, end_join: right
+        }
+    }
+    SectorCaps { start: join, end: join, start_tip: first, end_tip: last, start_join: left, end_join: right }
+}
+
+priv fn sector_fill_caps(uv: ShapeUV, center: Vector2, inner: f32, arc: ShapeArc, caps: SectorCaps) needs { Backend } {
+    shape_arc_quad(uv, center, caps.start_join, caps.start_tip, caps.start)
+    shape_arc_quad(uv, center, caps.end, caps.end_tip, caps.end_join)
+    // Fill the gaps between each straight cap and the polygonal arc.
+    let a: f32 = 0.0
+    for i in 0..(caps.tip_steps/2) {
+        let b = a + arc.step
+        let c = a + 2.0*arc.step
+        shape_arc_quad(uv, caps.start_tip, shape_arc_point(center, inner, arc.start + c),
+            shape_arc_point(center, inner, arc.start + b), shape_arc_point(center, inner, arc.start + a))
+        shape_arc_quad(uv, caps.end_tip, shape_arc_point(center, inner, arc.end - a),
+            shape_arc_point(center, inner, arc.end - b), shape_arc_point(center, inner, arc.end - c))
+        a = c
+    }
+    if caps.tip_steps%2 == 1 {
+        shape_arc_quad(uv, caps.start_tip, caps.start_tip, shape_arc_point(center, inner, arc.start + (a + arc.step)),
+            shape_arc_point(center, inner, arc.start + a))
+        shape_arc_quad(uv, caps.end_tip, caps.end_tip, shape_arc_point(center, inner, arc.end - a),
+            shape_arc_point(center, inner, arc.end - (a + arc.step)))
+    }
+    if !caps.split_join { return }
+    if arc.count <= 2*caps.join_steps + 1 {
+        shape_arc_quad(uv, center, center, caps.end_join, caps.start_join)
+        return
+    }
+    let offset = arc.step*(caps.join_steps + 1).to_f32()
+    a = arc.start + offset
+    shape_arc_quad(uv, center, center, shape_arc_point(center, inner, a), caps.start_join)
+    shape_arc_quad(uv, center, center, caps.end_join, shape_arc_point(center, inner, arc.end - offset))
+    let pieces = arc.count - 2*(caps.join_steps + 1)
+    for i in 0..(pieces/2) {
+        shape_arc_quad(uv, center, shape_arc_point(center, inner, a + 2.0*arc.step),
+            shape_arc_point(center, inner, a + arc.step), shape_arc_point(center, inner, a))
+        a += 2.0*arc.step
+    }
+    if pieces%2 == 1 {
+        shape_arc_quad(uv, center, center, shape_arc_point(center, inner, a + arc.step), shape_arc_point(center, inner, a))
+    }
+}
+
+pub fn draw_circle_sector_lines_ex(center: Vector2, radius: f32, start_angle: f32, end_angle: f32,
+                                   segments: i32, thick: f32, color: Color) needs { Backend } {
+    if radius <= 0.0 || start_angle == end_angle { return }
+    let arc = shape_arc(radius, start_angle, end_angle, segments)
+    let adjusted = radius - shape_stroke_delta(arc, radius, thick)
+    let inner = radius.min(adjusted)
+    let outer = radius.max(adjusted)
+    let caps: Option<SectorCaps> = .None
+    if thick >= 0.0 {
+        if thick < inner { caps = sector_inside_caps(center, inner, thick, arc) }
+        if caps.is_none() {
+            draw_circle_sector(center, radius, arc.start, arc.end, arc.count.to_i32(), color)
+            return
+        }
+    } else if !arc.full {
+        caps = .Some(sector_outside_caps(center, outer, thick, arc))
+    }
+    let uv = shape_begin()
+    shape_color(color)
+    let angle = arc.start
+    for i in 0..arc.count {
+        shape_band(uv, center, inner, outer, angle, arc.step)
+        angle += arc.step
+    }
+    if caps is .Some(pair) { sector_fill_caps(uv, center, inner, arc, pair) }
+    shape_end()
+}

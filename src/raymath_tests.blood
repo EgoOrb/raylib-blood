@@ -1,0 +1,202 @@
+namespace raylib
+
+test "raymath scalar interpolation and wrapping" {
+    assert clamp(2.0, 0.0, 1.0) == 1.0
+    assert clamp(-1.0, 0.0, 1.0) == 0.0
+    assert lerp(2.0, 4.0, 1.5) == 5.0
+    assert normalize(3.0, -1.0, 4.0) == 0.8
+    assert remap(2.0, 1.0, 5.0, 100.0, 0.0) == 75.0
+    assert wrap(3.0, -2.0, 3.0) == -2.0
+    assert wrap(-6.0, -2.0, 3.0) == -1.0
+    assert float_equals(0.0, EPSILON)
+    assert float_equals(100000.0, 100000.05)
+    assert !float_equals(1.0, 1.01)
+    assert !float_equals(std.f32.NAN, 1.0)
+}
+
+test "raymath 2D screen angles and motion" {
+    let x = Vector2 { x: 1.0, y: 0.0 }
+    let y = Vector2 { x: 0.0, y: 1.0 }
+    assert vector2_equals(vector2_rotate(x, std.f32.HALF_PI), y)
+    assert float_equals(vector2_angle(x, y), std.f32.HALF_PI)
+    assert float_equals(vector2_line_angle(vector2_zero(), y), -std.f32.HALF_PI)
+    assert vector2_equals(vector2_normalize(vector2_zero()), vector2_zero())
+    assert vector2_equals(vector2_move_towards(x, y, 2.0), y)
+    assert vector2_equals(vector2_move_towards(x, vector2_zero(), -1.0), vector2_scale(x, 2.0))
+    assert vector2_equals(vector2_refract(x, y, 1.5), vector2_zero())
+    assert vector2_equals(vector2_reflect(vector2_one(), x), Vector2 { x: -1.0, y: 1.0 })
+    assert vector2_equals(vector2_clamp_value(vector2_scale(x, 0.5), 1.0, 2.0), x)
+}
+
+test "raymath orthonormalization and interpolation" {
+    let x = Vector3 { x: 2.0, y: 0.0, z: 0.0 }
+    let y = Vector3 { x: 2.0, y: 3.0, z: 0.0 }
+    vector3_ortho_normalize(mut x, mut y)
+    assert float_equals(vector3_length(x), 1.0)
+    assert float_equals(vector3_length(y), 1.0)
+    assert float_equals(vector3_dot_product(x, y), 0.0)
+    let z = vector3_cross_product(x, y)
+    assert vector3_equals(z, vector3_perpendicular(x))
+    assert vector3_equals(vector3_rotate_by_axis_angle(x, z, std.f32.HALF_PI), y)
+    let zero = vector3_zero()
+    let mid = vector3_cubic_hermite(x, zero, y, zero, 0.5)
+    assert vector3_equals(mid, vector3_lerp(x, y, 0.5))
+    assert vector3_equals(vector3_barycenter(mid, x, y, z), mid)
+    assert vector3_equals(vector3_project(mid, x), vector3_scale(x, 0.5))
+    assert vector3_equals(vector3_reject(mid, x), vector3_scale(y, 0.5))
+    assert vector3_to_float_v(z).v[2] == 1.0
+}
+
+priv fn near_matrix(a: Matrix, b: Matrix) -> bool {
+    let left = matrix_to_float(a)
+    let right = matrix_to_float(b)
+    for i in 0..16 {
+        if !float_equals(left[i], right[i]) { return false }
+    }
+    true
+}
+
+test "raymath matrix composition acts left to right" {
+    let scale = matrix_scale(2.0, 3.0, 4.0)
+    let translation = matrix_translate(5.0, 6.0, 7.0)
+    let m = matrix_multiply(scale, translation)
+    assert vector3_equals(vector3_transform(vector3_one(), m), Vector3 { x: 7.0, y: 9.0, z: 11.0 })
+    assert vector2_equals(vector2_transform(vector2_one(), m), Vector2 { x: 7.0, y: 9.0 })
+    assert matrix_to_float(m)[13] == 6.0
+    assert matrix_trace(m) == 10.0
+    assert matrix_determinant(m) == 24.0
+    assert near_matrix(matrix_multiply(m, matrix_invert(m)), matrix_identity())
+    assert near_matrix(matrix_transpose(matrix_transpose(m)), m)
+    assert near_matrix(matrix_subtract(matrix_add(m, translation), translation), m)
+    assert near_matrix(matrix_multiply_value(m, 2.0), matrix_add(m, m))
+    assert std.f32.is_infinite(matrix_invert(matrix_scale(0.0, 1.0, 1.0)).m0)
+}
+
+test "raymath Euler rotation orders" {
+    let angle = Vector3 { x: 0.23, y: -0.5, z: 1.2 }
+    let x = matrix_rotate_x(angle.x)
+    let y = matrix_rotate_y(angle.y)
+    let z = matrix_rotate_z(angle.z)
+    assert near_matrix(matrix_rotate_xyz(angle), matrix_multiply(matrix_multiply(z, y), x))
+    assert near_matrix(matrix_rotate_zyx(angle), matrix_multiply(matrix_multiply(x, y), z))
+    assert near_matrix(matrix_rotate(Vector3 { x: 0.0, y: 0.0, z: 3.0 }, angle.z), z)
+    assert near_matrix(matrix_invert(matrix_rotate_xyz(angle)), matrix_transpose(matrix_rotate_xyz(angle)))
+}
+
+test "raymath quaternion shortest arc and antipodal inputs" {
+    let x = Vector3 { x: 1.0, y: 0.0, z: 0.0 }
+    let y = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    let z = Vector3 { x: 0.0, y: 0.0, z: 1.0 }
+    let q = quaternion_from_vector3_to_vector3(x, vector3_scale(y, 3.0))
+    let antipodal = vector4_negate(q)
+    assert quaternion_equals(q, antipodal)
+    assert !vector4_equals(q, antipodal)
+    assert quaternion_equals(quaternion_nlerp(q, antipodal, 0.5), q)
+    assert quaternion_equals(quaternion_slerp(q, antipodal, 0.5), q)
+    assert quaternion_equals(quaternion_multiply(q, quaternion_invert(q)), quaternion_identity())
+    let half = quaternion_slerp(quaternion_identity(), antipodal, 0.5)
+    assert quaternion_equals(half, quaternion_from_axis_angle(z, PI / 4.0))
+    let tangent = vector4_zero()
+    let spline = quaternion_cubic_hermite_spline(quaternion_identity(), tangent, q, tangent, 0.5)
+    assert quaternion_equals(spline, half)
+    let opposite = quaternion_from_vector3_to_vector3(x, vector3_negate(x))
+    assert vector3_equals(vector3_rotate_by_quaternion(x, opposite), vector3_negate(x))
+    let axis = vector3_zero()
+    let angle: f32 = 0.0
+    quaternion_to_axis_angle(q, mut axis, mut angle)
+    assert float_equals(angle, std.f32.HALF_PI)
+    assert vector3_equals(axis, z)
+    quaternion_to_axis_angle(quaternion_identity(), mut axis, mut angle)
+    assert vector3_equals(axis, x)
+    assert angle == 0.0
+}
+
+test "raymath Euler quaternion and matrix conversions" {
+    let angles = Vector3 { x: 0.23, y: -0.5, z: 1.2 }
+    let q = quaternion_from_euler(angles.x, angles.y, angles.z)
+    assert vector3_equals(quaternion_to_euler(q), angles)
+    assert near_matrix(quaternion_to_matrix(q), matrix_rotate_zyx(angles))
+    assert quaternion_equals(q, quaternion_from_matrix(quaternion_to_matrix(q)))
+    let lock = quaternion_from_euler(0.25, std.f32.HALF_PI, -0.75)
+    let euler = quaternion_to_euler(lock)
+    assert float_equals(euler.x, 1.0)
+    assert euler.z == 0.0
+}
+
+test "raymath view projection and unprojection" {
+    let eye = Vector3 { x: 0.0, y: 0.0, z: 3.0 }
+    let up = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    let camera = matrix_look_at(eye, vector3_zero(), up)
+    assert vector3_equals(vector3_transform(eye, camera), vector3_zero())
+    let near_point = Vector3 { x: 0.0, y: 0.0, z: -1.0 }
+    let expected = Vector3 { x: 0.0, y: 0.0, z: 2.0 }
+    let perspective = matrix_perspective(std.f32.HALF_PI, 1.5, 1.0, 5.0)
+    assert vector3_equals(vector3_unproject(near_point, perspective, camera), expected)
+    let ortho = matrix_ortho(-5.0, 5.0, -3.0, 3.0, 1.0, 5.0)
+    assert vector3_equals(vector3_unproject(near_point, ortho, camera), expected)
+    let corner = Vector3 { x: 7.5, y: 5.0, z: -2.0 }
+    assert vector3_equals(vector3_unproject(vector3_one(), ortho, camera), Vector3 { x: 5.0, y: 3.0, z: -2.0 })
+    assert vector3_equals(vector3_unproject(vector3_one(), perspective, camera), corner)
+}
+
+test "raymath affine decomposition handles reflections, shear and extreme scales" {
+    let t = Vector3 { x: -0.5, y: 4.0, z: 7.0 }
+    let q = quaternion_from_euler(0.25, 0.5, -0.75)
+    let scales: [Vector3; 3] = [
+        Vector3 { x: 2.0, y: 3.0, z: 4.0 },
+        Vector3 { x: -1.0, y: 2.0, z: 0.25 },
+        Vector3 { x: 1.0e20, y: 2.0e20, z: 3.0e20 }
+    ]
+    let translation = vector3_zero()
+    let rotation = quaternion_identity()
+    let scale = vector3_zero()
+    for s in scales {
+        let m = matrix_compose(t, q, s)
+        matrix_decompose(m, mut translation, mut rotation, mut scale)
+        assert vector3_equals(translation, t)
+        assert float_equals(quaternion_length(rotation), 1.0)
+        assert near_matrix(matrix_compose(translation, rotation, scale), m)
+    }
+    let shear = matrix_scale(2.0, 3.0, 4.0)
+    shear.m4 = 1.25
+    shear.m9 = -0.5
+    matrix_decompose(shear, mut translation, mut rotation, mut scale)
+    assert quaternion_equals(rotation, quaternion_identity())
+    assert vector3_equals(scale, scales[0])
+    matrix_decompose(matrix_scale(0.0, 0.0, 0.0), mut translation, mut rotation, mut scale)
+    assert vector3_equals(scale, vector3_zero())
+}
+
+test "raymath component operations and distances" {
+    let a = Vector2 { x: -3.0, y: 4.0 }
+    let b = vector2_one()
+    assert vector2_distance_sqr(a, b) == 25.0
+    assert vector2_distance(a, b) == 5.0
+    assert vector2_equals(vector2_clamp(a, vector2_zero(), b), Vector2 { x: 0.0, y: 1.0 })
+    assert vector2_equals(vector2_add_value(vector2_subtract_value(a, 2.0), 2.0), a)
+    assert vector2_equals(vector2_divide(b, a), vector2_invert(a))
+    assert vector2_equals(vector2_multiply(a, vector2_invert(a)), b)
+    assert vector2_equals(vector2_lerp(a, vector2_negate(a), 0.5), vector2_zero())
+    let v = Vector3 { x: 2.0, y: 1.0, z: 2.0 }
+    let n = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    assert vector3_equals(vector3_add_value(vector3_subtract_value(v, 3.0), 3.0), v)
+    assert vector3_equals(vector3_multiply(v, vector3_invert(v)), vector3_one())
+    assert vector3_equals(vector3_divide(vector3_one(), v), vector3_invert(v))
+    assert vector3_equals(vector3_reflect(n, n), vector3_negate(n))
+    assert vector3_equals(vector3_refract(vector3_negate(n), n, 0.8), vector3_negate(n))
+    assert vector3_equals(vector3_clamp(v, vector3_zero(), vector3_one()), vector3_one())
+    assert vector3_equals(vector3_clamp_value(v, 0.0, 1.0), vector3_normalize(v))
+    let step = vector3_move_towards(vector3_zero(), v, 1.0)
+    assert float_equals(vector3_distance(step, v), 2.0)
+    assert vector3_to_float(v)[0] == v.x
+    let four = vector4_one()
+    let two = quaternion_add_value(four, 1.0)
+    assert quaternion_equals(quaternion_subtract_value(two, 1.0), four)
+    assert quaternion_equals(quaternion_subtract(two, four), four)
+    assert vector4_equals(quaternion_divide(four, two), vector4_invert(two))
+    assert vector4_equals(vector4_multiply(two, vector4_invert(two)), four)
+    assert vector4_equals(vector4_min(four, two), four)
+    assert vector4_equals(vector4_max(four, two), two)
+    assert vector4_distance(four, two) == 2.0
+    assert vector4_equals(vector4_move_towards(vector4_zero(), two, 1.0), vector4_normalize(four))
+}

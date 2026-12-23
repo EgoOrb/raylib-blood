@@ -1,0 +1,1 @@
+    fn resize_pixels(input: [u8], iw: i32, ih: i32, mut output: [u8], ow: i32, oh: i32, channels: i32) -> bool = "brl_resize_pixels"

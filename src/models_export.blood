@@ -1,0 +1,130 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+priv fn mesh_obj_attributes(mut out: std.bytes.Bytes, tag: str, data: [f32],
+    count: u64, components: u64, decimals: u64) {
+    if data.is_empty() { return }
+    for i in 0..count {
+        out.push_str(tag)
+        for j in 0..components {
+            out.push_byte(' ')
+            out.push_str(std.text.fmt_f32_fixed_ties_even(data[i * components + j], decimals))
+        }
+        out.push_byte('\n')
+    }
+}
+
+priv fn mesh_obj(mesh: Mesh) -> str {
+    if mesh.vertex_count < 1 || mesh.data.vertices.is_empty() || mesh.triangle_count < 0 { return "" }
+    let count = mesh.vertex_count.to_u64()
+    let out = std.bytes.Bytes.new()
+    out.push_str("# //////////////////////////////////////////////////////////////////////////////////\n")
+    out.push_str("# //                                                                              //\n")
+    out.push_str("# // rMeshOBJ exporter v1.0 - Mesh exported as triangle faces and not optimized   //\n")
+    out.push_str("# //                                                                              //\n")
+    out.push_str("# // more info and bugs-report:  github.com/raysan5/raylib                        //\n")
+    out.push_str("# // feedback and support:       ray[at]raylib.com                                //\n")
+    out.push_str("# //                                                                              //\n")
+    out.push_str("# // Copyright (c) 2018-2026 Ramon Santamaria (@raysan5)                          //\n")
+    out.push_str("# //                                                                              //\n")
+    out.push_str("# //////////////////////////////////////////////////////////////////////////////////\n\n")
+    out.push_str("# Vertex Count:     ${mesh.vertex_count}\n")
+    out.push_str("# Triangle Count:   ${mesh.triangle_count}\n\ng mesh\n")
+    mesh_obj_attributes(mut out, "v", mesh.data.vertices, count, 3, 6)
+    mesh_obj_attributes(mut out, "vt", mesh.data.texcoords, count, 2, 6)
+    mesh_obj_attributes(mut out, "vn", mesh.data.normals, count, 3, 4)
+
+    for t in 0..mesh.triangle_count.to_u64() {
+        let indices = mesh_triangle_indices(mesh, t)
+        out.push_byte('f')
+        for corner in 0..3 {
+            if indices[corner] >= count { return "" }
+            // OBJ numbers vertices from one. The three arrays share the same index.
+            let index = indices[corner] + 1
+            out.push_byte(' ')
+            out.push_u64(index)
+            if !mesh.data.texcoords.is_empty() || !mesh.data.normals.is_empty() { out.push_byte('/') }
+            if !mesh.data.texcoords.is_empty() { out.push_u64(index) }
+            if !mesh.data.normals.is_empty() {
+                out.push_byte('/')
+                out.push_u64(index)
+            }
+        }
+        out.push_byte('\n')
+    }
+    out.to_str() ?? ""
+}
+
+/// Save the mesh as an OBJ file, preserving indexed or sequential triangle order.
+pub fn export_mesh(mesh: Mesh, file_name: str) -> bool needs { Backend } {
+    if !is_file_extension(file_name, ".obj") { return false }
+    let data = mesh_obj(mesh)
+    !data.is_empty() && save_file_text(file_name, data)
+}
+
+priv fn mesh_code_separator(mut out: std.bytes.Bytes, index: u64) {
+    if index > 0 { out.push_str(if (index - 1) % 20 == 0 { ",\n" } else { ", " }) }
+}
+
+priv fn mesh_code_floats(mut out: std.bytes.Bytes, name: str, data: [f32], count: u64) {
+    if data.is_empty() { return }
+    out.push_str("static float ${name}_DATA[$count] = { ")
+    for i in 0..count {
+        mesh_code_separator(mut out, i)
+        out.push_str(std.text.fmt_f32_fixed_ties_even(data[i], 3))
+        out.push_byte('f')
+    }
+    out.push_str(" };\n\n")
+}
+
+priv fn mesh_header(mesh: Mesh, name: str) -> str {
+    if mesh.vertex_count < 1 || mesh.triangle_count < 0 { return "" }
+    let count = mesh.vertex_count.to_u64()
+    let out = std.bytes.Bytes.new()
+    out.push_str("////////////////////////////////////////////////////////////////////////////////////////\n")
+    out.push_str("//                                                                                    //\n")
+    out.push_str("// MeshAsCode exporter v1.0 - Mesh vertex data exported as arrays                     //\n")
+    out.push_str("//                                                                                    //\n")
+    out.push_str("// more info and bugs-report:  github.com/raysan5/raylib                              //\n")
+    out.push_str("// feedback and support:       ray[at]raylib.com                                      //\n")
+    out.push_str("//                                                                                    //\n")
+    out.push_str("// Copyright (c) 2023 Ramon Santamaria (@raysan5)                                     //\n")
+    out.push_str("//                                                                                    //\n")
+    out.push_str("////////////////////////////////////////////////////////////////////////////////////////\n\n")
+    out.push_str("// Mesh basic information\n")
+    out.push_str("#define ${name}_VERTEX_COUNT    ${mesh.vertex_count}\n")
+    out.push_str("#define ${name}_TRIANGLE_COUNT   ${mesh.triangle_count}\n\n")
+    mesh_code_floats(mut out, "${name}_VERTEX", mesh.data.vertices, count * 3)
+    mesh_code_floats(mut out, "${name}_TEXCOORD", mesh.data.texcoords, count * 2)
+    mesh_code_floats(mut out, "${name}_TEXCOORD2", mesh.data.texcoords2, count * 2)
+    mesh_code_floats(mut out, "${name}_NORMAL", mesh.data.normals, count * 3)
+    mesh_code_floats(mut out, "${name}_TANGENT", mesh.data.tangents, count * 4)
+    if !mesh.data.colors.is_empty() {
+        let bytes = count * 4
+        out.push_str("static unsigned char ${name}_COLOR_DATA[$bytes] = { ")
+        for i in 0..bytes {
+            mesh_code_separator(mut out, i)
+            let value = mesh.data.colors[i].to_u64()
+            out.push_str("0x")
+            out.push_hex(value, if value < 16 { 1 } else { 2 }, .Lower)
+        }
+        out.push_str(" };\n\n")
+    }
+    if !mesh.data.indices.is_empty() && mesh.triangle_count > 0 {
+        let indices = mesh.triangle_count.to_u64() * 3
+        out.push_str("static unsigned short ${name}_INDEX_DATA[$indices] = { ")
+        for i in 0..indices {
+            mesh_code_separator(mut out, i)
+            out.push_u64(mesh.data.indices[i].to_u64())
+        }
+        out.push_str(" };\n")
+    }
+    out.to_str() ?? ""
+}
+
+/// Save C arrays for every present vertex attribute and the optional index buffer.
+pub fn export_mesh_as_code(mesh: Mesh, file_name: str) -> bool needs { Backend } {
+    let name = export_identifier(get_file_name_without_ext(file_name))
+    let data = mesh_header(mesh, name)
+    !data.is_empty() && save_file_text(file_name, data)
+}

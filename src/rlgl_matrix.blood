@@ -1,0 +1,103 @@
+// Adapted from raylib's rlgl.h. See LICENSE.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct GlStack {
+    mode: i32
+    depth: i32
+    transformed: bool
+}
+
+// The active matrix is addressed by slot -1. The other slots hold saved
+// matrices. Only modelview pushes divert vertex transforms to the CPU.
+priv const GL_CURRENT_MATRIX: i32 = -1
+priv const GL_TRANSFORM_TARGET: i32 = -1
+priv const GL_KEEP_TARGET: i32 = 0
+
+pub fn rl_matrix_mode(mode: i32) needs { Backend } {
+    let state = Backend.gl_stack()
+    state.mode = mode
+    let target = if mode == RL_PROJECTION || mode == RL_MODELVIEW { mode } else { GL_KEEP_TARGET }
+    Backend.gl_store_stack(move state, target)
+}
+
+pub fn rl_push_matrix() needs { Backend } {
+    let state = Backend.gl_stack()
+    if state.depth >= RL_MAX_MATRIX_STACK_SIZE { return }
+    let slot = state.depth
+    state.depth += 1
+    let target = GL_KEEP_TARGET
+    if state.mode == RL_MODELVIEW {
+        state.transformed = true
+        target = GL_TRANSFORM_TARGET
+    }
+    Backend.gl_store_stack(move state, target)
+    let matrix = Backend.gl_matrix(GL_CURRENT_MATRIX)
+    Backend.gl_store_matrix(slot, move matrix)
+}
+
+pub fn rl_pop_matrix() needs { Backend } {
+    let state = Backend.gl_stack()
+    if state.depth > 0 {
+        state.depth -= 1
+        let saved = Backend.gl_matrix(state.depth)
+        Backend.gl_store_matrix(GL_CURRENT_MATRIX, move saved)
+    }
+    let target = GL_KEEP_TARGET
+    if state.depth == 0 && state.mode == RL_MODELVIEW {
+        state.transformed = false
+        target = RL_MODELVIEW
+    }
+    Backend.gl_store_stack(move state, target)
+}
+
+pub fn rl_load_identity() needs { Backend } {
+    let matrix = matrix_identity()
+    Backend.gl_store_matrix(GL_CURRENT_MATRIX, move matrix)
+}
+
+priv fn gl_multiply(matrix: Matrix, projection: bool) needs { Backend } {
+    let current = Backend.gl_matrix(GL_CURRENT_MATRIX)
+    // rlgl combines projections and object transforms in opposite orders.
+    let result = if projection { matrix_multiply(current, matrix) } else { matrix_multiply(matrix, current) }
+    Backend.gl_store_matrix(GL_CURRENT_MATRIX, move result)
+}
+
+pub fn rl_translatef(x: f32, y: f32, z: f32) needs { Backend } {
+    gl_multiply(matrix_translate(x, y, z), false)
+}
+
+pub fn rl_rotatef(angle: f32, x: f32, y: f32, z: f32) needs { Backend } {
+    gl_multiply(matrix_rotate(Vector3 { x, y, z }, angle*DEG2RAD), false)
+}
+
+pub fn rl_scalef(x: f32, y: f32, z: f32) needs { Backend } {
+    gl_multiply(matrix_scale(x, y, z), false)
+}
+
+pub fn rl_mult_matrixf(matf: [f32; 16]) needs { Backend } {
+    gl_multiply(Matrix {
+        m0: matf[0], m4: matf[4], m8: matf[8], m12: matf[12]
+        m1: matf[1], m5: matf[5], m9: matf[9], m13: matf[13]
+        m2: matf[2], m6: matf[6], m10: matf[10], m14: matf[14]
+        m3: matf[3], m7: matf[7], m11: matf[11], m15: matf[15]
+    }, false)
+}
+
+pub fn rl_frustum(left: f32, right: f32, bottom: f32, top: f32, znear: f32, zfar: f32) needs { Backend } {
+    gl_multiply(matrix_frustum(left, right, bottom, top, znear, zfar), true)
+}
+
+pub fn rl_ortho(left: f32, right: f32, bottom: f32, top: f32, znear: f32, zfar: f32) needs { Backend } {
+    gl_multiply(matrix_ortho(left, right, bottom, top, znear, zfar), true)
+}
+
+pub fn rl_get_matrix_projection_stereo(eye: i32) -> Matrix needs { Backend } {
+    if eye < 0 || eye > 1 { return matrix_identity() }
+    Backend.gl_stereo_projection(eye)
+}
+
+pub fn rl_get_matrix_view_offset_stereo(eye: i32) -> Matrix needs { Backend } {
+    if eye < 0 || eye > 1 { return matrix_identity() }
+    Backend.gl_stereo_view(eye)
+}

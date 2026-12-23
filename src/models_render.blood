@@ -1,0 +1,162 @@
+// Ported from the OpenGL 3.3 path in rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+priv fn mesh_location(material: Material, key: i32) -> i32 {
+    material.shader.locs[key.to_u64()]
+}
+
+priv fn mesh_set_color(material: Material, key: i32, index: i32, tint: Color) needs { Backend } {
+    let loc = mesh_location(material, key)
+    if loc < 0 { return }
+    let c = color_normalize(color_tint(material.maps[index.to_u64()].color, tint))
+    rl_set_uniform(loc, [c.x.to_bits(), c.y.to_bits(), c.z.to_bits(), c.w.to_bits()], RL_SHADER_UNIFORM_VEC4, 1)
+}
+
+priv fn mesh_set_matrix(material: Material, key: i32, value: Matrix) needs { Backend } {
+    let loc = mesh_location(material, key)
+    if loc >= 0 { rl_set_uniform_matrix(loc, value) }
+}
+
+priv fn mesh_textures(material: Material, enable: bool) needs { Backend } {
+    for i in 0..MODEL_MAP_COUNT {
+        let id = material.maps[i].texture.id
+        if id == 0 { continue }
+        let slot = i.to_i32()
+        let cubemap = slot == MATERIAL_MAP_IRRADIANCE || slot == MATERIAL_MAP_PREFILTER || slot == MATERIAL_MAP_CUBEMAP
+        rl_active_texture_slot(slot)
+        if enable {
+            if cubemap { rl_enable_texture_cubemap(id) } else { rl_enable_texture(id) }
+            rl_set_uniform(mesh_location(material, SHADER_LOC_MAP_DIFFUSE + slot), [slot.to_u32()], RL_SHADER_UNIFORM_INT, 1)
+        } else {
+            if cubemap { rl_disable_texture_cubemap() } else { rl_disable_texture() }
+        }
+    }
+}
+
+priv fn bind_mesh_attribute(mesh: Mesh, material: Material, index: i32, key: i32,
+    components: i32, kind: i32) needs { Backend } {
+    let loc = mesh_location(material, key)
+    if loc < 0 { return }
+    let buffer = mesh.vbo_id[index.to_u64()]
+    if buffer == 0 {
+        if key == SHADER_LOC_VERTEX_COLOR { mesh_default_attribute(loc, 4, [1.0; 4]) }
+        return
+    }
+    rl_enable_vertex_buffer(buffer)
+    rl_set_vertex_attribute(loc.to_u32(), components, kind, key == SHADER_LOC_VERTEX_COLOR, 0, 0)
+    rl_enable_vertex_attribute(loc.to_u32())
+}
+
+// Without a VAO bind the individual buffers to the locations of this shader.
+priv fn bind_mesh_buffers(mesh: Mesh, material: Material) needs { Backend } {
+    if rl_enable_vertex_array(mesh.vao_id) { return }
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION, SHADER_LOC_VERTEX_POSITION, 3, RL_FLOAT)
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD, SHADER_LOC_VERTEX_TEXCOORD01, 2, RL_FLOAT)
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL, SHADER_LOC_VERTEX_NORMAL, 3, RL_FLOAT)
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR, SHADER_LOC_VERTEX_COLOR, 4, RL_UNSIGNED_BYTE)
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT, SHADER_LOC_VERTEX_TANGENT, 4, RL_FLOAT)
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD2, SHADER_LOC_VERTEX_TEXCOORD02, 2, RL_FLOAT)
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_BONEINDICES, SHADER_LOC_VERTEX_BONEIDS, 4, RL_UNSIGNED_BYTE)
+    bind_mesh_attribute(mesh, material, RL_DEFAULT_SHADER_ATTRIB_LOCATION_BONEWEIGHTS, SHADER_LOC_VERTEX_BONEWEIGHTS, 4, RL_FLOAT)
+    if !mesh.data.indices.is_empty() {
+        rl_enable_vertex_buffer_element(mesh.vbo_id[RL_DEFAULT_SHADER_ATTRIB_LOCATION_INDICES.to_u64()])
+    }
+}
+
+priv fn mesh_instance_buffer(mesh: Mesh, material: Material, transforms: [Matrix]) -> u32 needs { Backend } {
+    let data: Vec<f32> = Vec.with_capacity(transforms.len() * 16)
+    for transform in transforms {
+        for value in matrix_to_float(transform) { data.push(value) }
+    }
+    let _ = rl_enable_vertex_array(mesh.vao_id)
+    let id = Backend.gl_upload_floats(data, data.len().to_i32() * 4, false)
+    let loc = mesh_location(material, SHADER_LOC_VERTEX_INSTANCETRANSFORM)
+    if loc >= 0 {
+        // The shader consumes each column of the instance matrix as one vec4.
+        for i in 0..4 {
+            let index = loc.to_u32() + i.to_u32()
+            rl_enable_vertex_attribute(index)
+            rl_set_vertex_attribute(index, 4, RL_FLOAT, false, 64, i.to_i32() * 16)
+            rl_set_vertex_attribute_divisor(index, 1)
+        }
+    }
+    rl_disable_vertex_buffer()
+    rl_disable_vertex_array()
+    id
+}
+
+priv fn draw_mesh_elements(mesh: Mesh, instances: i32) needs { Backend } {
+    if instances > 0 {
+        if mesh.data.indices.is_empty() { rl_draw_vertex_array_instanced(0, mesh.vertex_count, instances) }
+        else { rl_draw_vertex_array_elements_instanced(0, mesh.triangle_count * 3, [], instances) }
+    } else {
+        if mesh.data.indices.is_empty() { rl_draw_vertex_array(0, mesh.vertex_count) }
+        else { rl_draw_vertex_array_elements(0, mesh.triangle_count * 3, []) }
+    }
+}
+
+priv fn render_mesh(mesh: Mesh, material: Material, transform: Matrix,
+    instances: [Matrix], tint: Color) needs { Backend } {
+    if !is_material_valid(material) || mesh.vao_id == 0 || mesh.vbo_id[0] == 0 { return }
+    rl_enable_shader(material.shader.id)
+    mesh_set_color(material, SHADER_LOC_COLOR_DIFFUSE, MATERIAL_MAP_DIFFUSE, tint)
+    mesh_set_color(material, SHADER_LOC_COLOR_SPECULAR, MATERIAL_MAP_SPECULAR, WHITE)
+    let view_matrix = rl_get_matrix_modelview()
+    let projection = rl_get_matrix_projection()
+    mesh_set_matrix(material, SHADER_LOC_MATRIX_VIEW, view_matrix)
+    mesh_set_matrix(material, SHADER_LOC_MATRIX_PROJECTION, projection)
+    let model_view = rl_get_matrix_transform()
+    let model = matrix_identity()
+    let buffer: u32 = 0
+    if instances.len() == 0 {
+        model = matrix_multiply(transform, model_view)
+        mesh_set_matrix(material, SHADER_LOC_MATRIX_MODEL, model)
+        model_view = matrix_multiply(model, view_matrix)
+    } else {
+        buffer = mesh_instance_buffer(mesh, material, instances)
+        if buffer == 0 {
+            rl_disable_shader()
+            return
+        }
+        model_view = matrix_multiply(model_view, view_matrix)
+    }
+    let normal = mesh_location(material, SHADER_LOC_MATRIX_NORMAL)
+    if normal >= 0 { rl_set_uniform_matrix(normal, matrix_transpose(matrix_invert(model))) }
+
+    mesh_textures(material, true)
+    bind_mesh_buffers(mesh, material)
+    let stereo = rl_is_stereo_render_enabled()
+    let eyes: u64 = if stereo { 2 } else { 1 }
+    for eye in 0..eyes {
+        let mvp = if stereo {
+            let width = rl_get_framebuffer_width() / 2
+            rl_viewport(eye.to_i32() * width, 0, width, rl_get_framebuffer_height())
+            let eye_view = matrix_multiply(model_view, rl_get_matrix_view_offset_stereo(eye.to_i32()))
+            matrix_multiply(eye_view, rl_get_matrix_projection_stereo(eye.to_i32()))
+        } else {
+            matrix_multiply(model_view, projection)
+        }
+        mesh_set_matrix(material, SHADER_LOC_MATRIX_MVP, mvp)
+        draw_mesh_elements(mesh, instances.len().to_i32())
+    }
+    mesh_textures(material, false)
+    rl_disable_vertex_array()
+    rl_disable_vertex_buffer()
+    rl_disable_vertex_buffer_element()
+    rl_disable_shader()
+    if instances.len() == 0 {
+        rl_set_matrix_modelview(view_matrix)
+        rl_set_matrix_projection(projection)
+    } else {
+        rl_unload_vertex_buffer(buffer)
+    }
+}
+
+pub fn draw_mesh(mesh: Mesh, material: Material, transform: Matrix) needs { Backend } {
+    render_mesh(mesh, material, transform, [], WHITE)
+}
+
+pub fn draw_mesh_instanced(mesh: Mesh, material: Material, transforms: [Matrix]) needs { Backend } {
+    if transforms.len() == 0 || transforms.len() > std.i32.MAX.to_u64() / 64 { return }
+    render_mesh(mesh, material, matrix_identity(), transforms, WHITE)
+}

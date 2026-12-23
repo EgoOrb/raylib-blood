@@ -1,0 +1,125 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+priv fn empty_mesh() -> Mesh { Mesh {} }
+
+pub fn mesh_data(mesh: Mesh) -> view MeshData { mesh.data }
+pub fn mesh_vertex_count(mesh: Mesh) -> i32 { mesh.vertex_count }
+pub fn mesh_triangle_count(mesh: Mesh) -> i32 { mesh.triangle_count }
+pub fn mesh_animated_vertices(mesh: Mesh) -> [f32] { mesh.anim_vertices.view_of() }
+pub fn mesh_animated_normals(mesh: Mesh) -> [f32] { mesh.anim_normals.view_of() }
+
+priv fn valid_channel(count: u64, expected: u64) -> bool { count == 0 || count == expected }
+
+/// Build a CPU mesh from independent attribute channels. Counts are inferred.
+/// Invalid lengths and out-of-range indices produce an empty, releasable mesh.
+pub fn mesh_from_data(move data: MeshData) -> Mesh {
+    let n = data.vertices.len() / 3
+    if n == 0 || n > std.i32.MAX.to_u64() / 16 || data.vertices.len() != 3*n ||
+        !valid_channel(data.texcoords.len(), 2*n) || !valid_channel(data.texcoords2.len(), 2*n) ||
+        !valid_channel(data.normals.len(), 3*n) || !valid_channel(data.tangents.len(), 4*n) ||
+        !valid_channel(data.colors.len(), 4*n) || !valid_channel(data.bone_indices.len(), 4*n) ||
+        data.bone_indices.len() != data.bone_weights.len() { return empty_mesh() }
+    let corners = if data.indices.is_empty() { n } else { data.indices.len() }
+    if corners % 3 != 0 || corners > std.i32.MAX.to_u64() / 2 { return empty_mesh() }
+    for i in data.indices {
+        if i.to_u64() >= n { return empty_mesh() }
+    }
+    Mesh { data, vertex_count: n.to_i32(), triangle_count: (corners / 3).to_i32() }
+}
+
+priv fn mesh_channel_bytes(mesh: Mesh, index: i32) -> u64 {
+    match index {
+        0 => mesh.data.vertices.len()*4
+        1 => mesh.data.texcoords.len()*4
+        2 => mesh.data.normals.len()*4
+        3 => mesh.data.colors.len()
+        4 => mesh.data.tangents.len()*4
+        5 => mesh.data.texcoords2.len()*4
+        6 => mesh.data.indices.len()*2
+        7 => mesh.data.bone_indices.len()
+        8 => mesh.data.bone_weights.len()*4
+        _ => 0
+    }
+}
+
+priv fn valid_mesh_update(mesh: Mesh, index: i32, data: [u8], offset: i32) -> bool {
+    if index < 0 || index.to_u64() >= MESH_BUFFER_COUNT || offset < 0 { return false }
+    let size = mesh_channel_bytes(mesh, index)
+    if offset.to_u64() > size || data.len() > size - offset.to_u64() { return false }
+    if index == RL_DEFAULT_SHADER_ATTRIB_LOCATION_INDICES {
+        // Reject partial indices and references outside the uploaded vertex arrays.
+        if offset % 2 != 0 || data.len() % 2 != 0 { return false }
+        for i in 0..(data.len()/2) {
+            if std.bytes.load_u16_le(data, 2*i).to_i32() >= mesh.vertex_count { return false }
+        }
+    }
+    true
+}
+
+/// Update a byte range of a GPU channel. Element updates use whole u16 indices.
+pub fn update_mesh_buffer(mesh: Mesh, index: i32, data: [u8], offset: i32) needs { Backend } {
+    if !valid_mesh_update(mesh, index, data, offset) { return }
+    let id = mesh.vbo_id[index.to_u64()]
+    if id != 0 { rl_update_vertex_buffer(id, data, offset) }
+}
+
+pub fn unload_mesh(move mesh: Mesh) needs { Backend } {
+    let Mesh { vao_id, vbo_id, .. } = move mesh
+    if vao_id != 0 { rl_unload_vertex_array(vao_id) }
+    for id in vbo_id {
+        if id != 0 { rl_unload_vertex_buffer(id) }
+    }
+}
+
+priv fn mesh_default_attribute(index: i32, components: i32, value: [f32; 4]) needs { Backend } {
+    let kind = if components == 2 { SHADER_ATTRIB_VEC2 } else if components == 3 { SHADER_ATTRIB_VEC3 } else { SHADER_ATTRIB_VEC4 }
+    rl_set_vertex_attribute_default(index, value, kind, components)
+    rl_disable_vertex_attribute(index.to_u32())
+}
+
+priv fn mesh_float_attribute(index: i32, components: i32, data: [f32], dynamic: bool,
+    fallback: [f32; 4]) -> u32 needs { Backend } {
+    if data.len() == 0 {
+        mesh_default_attribute(index, components, fallback)
+        return 0
+    }
+    let id = Backend.gl_upload_floats(data, data.len().to_i32()*4, dynamic)
+    rl_set_vertex_attribute(index.to_u32(), components, RL_FLOAT, false, 0, 0)
+    rl_enable_vertex_attribute(index.to_u32())
+    id
+}
+
+priv fn mesh_byte_attribute(index: i32, data: [u8], dynamic: bool, fallback: [f32; 4]) -> u32 needs { Backend } {
+    if data.len() == 0 {
+        mesh_default_attribute(index, 4, fallback)
+        return 0
+    }
+    let id = rl_load_vertex_buffer(data, dynamic)
+    let normalized = index == RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR
+    rl_set_vertex_attribute(index.to_u32(), 4, RL_UNSIGNED_BYTE, normalized, 0, 0)
+    rl_enable_vertex_attribute(index.to_u32())
+    id
+}
+
+/// Upload a mesh to the OpenGL 3.3 backend. Unused shader attributes get raylib's defaults.
+pub fn upload_mesh(mut mesh: Mesh, dynamic: bool) needs { Backend } {
+    if mesh.vao_id != 0 || mesh.vertex_count <= 0 { return }
+    mesh.vao_id = rl_load_vertex_array()
+    if mesh.vao_id == 0 || !rl_enable_vertex_array(mesh.vao_id) { return }
+    defer rl_disable_vertex_array()
+    let positions = if mesh.anim_vertices.is_empty() { mesh.data.vertices.view_of() } else { mesh.anim_vertices.view_of() }
+    let normals = if mesh.anim_normals.is_empty() { mesh.data.normals.view_of() } else { mesh.anim_normals.view_of() }
+    let zero: [f32; 4] = [0.0; 4]
+    mesh.vbo_id[0] = mesh_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION, 3, positions, dynamic, zero)
+    mesh.vbo_id[1] = mesh_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD, 2, mesh.data.texcoords, dynamic, zero)
+    mesh.vbo_id[2] = mesh_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL, 3, normals, dynamic, [0.0, 0.0, 1.0, 0.0])
+    mesh.vbo_id[3] = mesh_byte_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR, mesh.data.colors, dynamic, [1.0; 4])
+    mesh.vbo_id[4] = mesh_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT, 4, mesh.data.tangents, dynamic, [1.0, 0.0, 0.0, 1.0])
+    mesh.vbo_id[5] = mesh_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD2, 2, mesh.data.texcoords2, dynamic, zero)
+    mesh.vbo_id[7] = mesh_byte_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_BONEINDICES, mesh.data.bone_indices, dynamic, zero)
+    mesh.vbo_id[8] = mesh_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_BONEWEIGHTS, 4, mesh.data.bone_weights, dynamic, zero)
+    if !mesh.data.indices.is_empty() {
+        mesh.vbo_id[6] = Backend.model_upload_indices(mesh.data.indices, dynamic)
+    }
+}

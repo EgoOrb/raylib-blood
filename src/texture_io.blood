@@ -1,0 +1,104 @@
+// Adapted from raylib's rtextures.c. See LICENSE for the original notice.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct QoiDesc {
+    width: u32
+    height: u32
+    channels: u8
+    colorspace: u8
+}
+
+priv fn decoded_format(channels: i32) -> i32 {
+    match channels {
+        1 => PIXELFORMAT_UNCOMPRESSED_GRAYSCALE
+        2 => PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA
+        3 => PIXELFORMAT_UNCOMPRESSED_R8G8B8
+        4 => PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+        _ => 0
+    }
+}
+
+// Both files and memory use the same checked slice. Import decoder allocations
+// once, including all frames of an animated GIF, and release them immediately.
+priv fn decode_image(file_type: str, bytes: [u8], animated: bool, mut frames: i32) -> Image needs { Backend } {
+    frames = 0
+    if bytes.len() == 0 || bytes.len() > 2147483647 { return empty_image() }
+    let count = bytes.len().to_i32()
+    let kind = std.text.ascii_lower_str(file_type)
+    let width: i32 = 0
+    let height: i32 = 0
+    let channels: i32 = 0
+    let layers: i32 = 1
+    let pixels: Option<std.ffi.MutPtr<u8>> = .None
+    if animated && kind == ".gif" {
+        pixels = Backend.stbi_gif(bytes, count, .None, mut width, mut height, mut layers, mut channels, 4)
+        channels = 4
+    } else if kind == ".png" || kind == ".bmp" || kind == ".gif" {
+        pixels = Backend.stbi_load(bytes, count, mut width, mut height, mut channels, 0)
+    } else if kind == ".qoi" {
+        let desc = QoiDesc { width: 0, height: 0, channels: 0, colorspace: 0 }
+        pixels = Backend.qoi_decode(bytes, count, mut desc, 0)
+        if pixels.is_none() { return empty_image() }
+        width = desc.width.to_i32()
+        height = desc.height.to_i32()
+        channels = desc.channels.to_i32()
+    } else if kind == ".dds" {
+        let image = decode_dds(bytes)
+        if is_image_valid(image) { frames = 1 }
+        return image
+    }
+    let .Some(ptr) = pixels else { return empty_image() }
+    let format = decoded_format(channels)
+    let size = get_pixel_data_size(width, height, format)
+    if size <= 0 || layers <= 0 || layers > std.i32.MAX/size {
+        native_free(ptr)
+        return empty_image()
+    }
+    let data = take_native_bytes(ptr, size*layers)
+    if data.len() != (size*layers).to_u64() { return empty_image() }
+    frames = layers
+    Image { data, width, height, format, mipmaps: 1 }
+}
+
+/// Decode PNG, BMP, GIF, QOI or DDS data. File types include the leading dot.
+pub fn load_image_from_memory(file_type: str, file_data: [u8]) -> Image needs { Backend } {
+    let frames: i32 = 0
+    decode_image(file_type, file_data, false, mut frames)
+}
+
+pub fn load_image_anim_from_memory(file_type: str, file_data: [u8], mut frames: i32) -> Image needs { Backend } {
+    decode_image(file_type, file_data, true, mut frames)
+}
+
+pub fn load_image(file_name: str) -> Image needs { Backend } {
+    load_image_from_memory(get_file_extension(file_name), load_file_data(file_name))
+}
+
+pub fn load_image_anim(file_name: str, mut frames: i32) -> Image needs { Backend } {
+    load_image_anim_from_memory(get_file_extension(file_name), load_file_data(file_name), mut frames)
+}
+
+pub fn load_image_raw(file_name: str, width: i32, height: i32, format: i32,
+                      header_size: i32) -> Image needs { Backend } {
+    let size = get_pixel_data_size(width, height, format)
+    if size <= 0 { return empty_image() }
+    let file = load_file_data(file_name)
+    if file.len() < size.to_u64() { return empty_image() }
+    let start = if header_size > 0 && header_size.to_u64() <= file.len() - size.to_u64() { header_size.to_u64() } else { 0 }
+    let data = file.slice(start, start + size.to_u64())
+    Image { data, width, height, format, mipmaps: 1 }
+}
+
+pub fn load_image_from_texture(texture: Texture) -> Image needs { Backend } {
+    if texture.format >= PIXELFORMAT_COMPRESSED_DXT1_RGB || texture.id == 0 { return empty_image() }
+    let data = rl_read_texture_pixels(texture.id, texture.width, texture.height, texture.format)
+    image_from_bytes(move data, texture.width, texture.height, texture.format, 1)
+}
+
+pub fn load_image_from_screen() -> Image needs { Backend } {
+    let width = get_render_width()
+    let height = get_render_height()
+    let data = rl_read_screen_pixels(width, height)
+    image_from_bytes(move data, width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1)
+}

@@ -1,0 +1,108 @@
+// Adapted from raylib's rlgl.h. See LICENSE.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct GlBlend {
+    mode: i32
+    src: i32
+    dst: i32
+    equation: i32
+    src_rgb: i32
+    dst_rgb: i32
+    src_alpha: i32
+    dst_alpha: i32
+    eq_rgb: i32
+    eq_alpha: i32
+    modified: bool
+}
+
+pub fn rl_set_blend_factors(gl_src_factor: i32, gl_dst_factor: i32, gl_equation: i32) needs { Backend } {
+    let s = Backend.gl_blend()
+    if s.src == gl_src_factor && s.dst == gl_dst_factor && s.equation == gl_equation { return }
+    s.src = gl_src_factor
+    s.dst = gl_dst_factor
+    s.equation = gl_equation
+    s.modified = true
+    Backend.gl_store_blend(move s)
+}
+
+pub fn rl_set_blend_factors_separate(gl_src_rgb: i32, gl_dst_rgb: i32, gl_src_alpha: i32,
+                                     gl_dst_alpha: i32, gl_eq_rgb: i32, gl_eq_alpha: i32) needs { Backend } {
+    let s = Backend.gl_blend()
+    if s.src_rgb == gl_src_rgb && s.dst_rgb == gl_dst_rgb && s.src_alpha == gl_src_alpha &&
+        s.dst_alpha == gl_dst_alpha && s.eq_rgb == gl_eq_rgb && s.eq_alpha == gl_eq_alpha { return }
+    s.src_rgb = gl_src_rgb
+    s.dst_rgb = gl_dst_rgb
+    s.src_alpha = gl_src_alpha
+    s.dst_alpha = gl_dst_alpha
+    s.eq_rgb = gl_eq_rgb
+    s.eq_alpha = gl_eq_alpha
+    s.modified = true
+    Backend.gl_store_blend(move s)
+}
+
+pub fn rl_set_blend_mode(mode: i32) needs { Backend } {
+    let s = Backend.gl_blend()
+    let custom = mode == RL_BLEND_CUSTOM || mode == RL_BLEND_CUSTOM_SEPARATE
+    if mode == s.mode && !(custom && s.modified) { return }
+    rl_draw_render_batch_active()
+    if mode == RL_BLEND_ALPHA { Backend.gl_blend_func(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD) }
+    else if mode == RL_BLEND_ADDITIVE { Backend.gl_blend_func(RL_SRC_ALPHA, RL_ONE, RL_FUNC_ADD) }
+    else if mode == RL_BLEND_MULTIPLIED { Backend.gl_blend_func(RL_DST_COLOR, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD) }
+    else if mode == RL_BLEND_ADD_COLORS { Backend.gl_blend_func(RL_ONE, RL_ONE, RL_FUNC_ADD) }
+    else if mode == RL_BLEND_SUBTRACT_COLORS { Backend.gl_blend_func(RL_ONE, RL_ONE, RL_FUNC_SUBTRACT) }
+    else if mode == RL_BLEND_ALPHA_PREMULTIPLY { Backend.gl_blend_func(RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD) }
+    else if mode == RL_BLEND_CUSTOM { Backend.gl_blend_func(s.src, s.dst, s.equation) }
+    else if mode == RL_BLEND_CUSTOM_SEPARATE {
+        Backend.gl_blend_separate(s.src_rgb, s.dst_rgb, s.src_alpha, s.dst_alpha, s.eq_rgb, s.eq_alpha)
+    }
+    s.mode = mode
+    s.modified = false
+    Backend.gl_store_blend(move s)
+}
+
+pub fn rl_set_shader(id: u32, locs: [i32; 32]) needs { Backend } {
+    if id == Backend.gl_shader() { return }
+    rl_draw_render_batch_active()
+    Backend.gl_store_shader(id, locs)
+}
+
+// Texture unit zero is reserved for the draw's primary texture. Reuse an
+// existing unit before reserving a free one, even if a lower slot is empty.
+pub fn rl_set_uniform_sampler(loc_index: i32, texture_id: u32) needs { Backend } {
+    let free: i32 = -1
+    for i in 0..RL_DEFAULT_BATCH_MAX_TEXTURE_UNITS {
+        let active = Backend.gl_sampler(i)
+        if active == texture_id {
+            Backend.gl_uniform_int(loc_index, i + 1)
+            return
+        }
+        if active == 0 && free < 0 { free = i }
+    }
+    if free >= 0 {
+        Backend.gl_uniform_int(loc_index, free + 1)
+        Backend.gl_store_sampler(free, texture_id)
+    }
+}
+
+priv fn gl_release_stage(program: u32, stage: u32, fallback: u32) needs { Backend } {
+    if stage == 0 || stage == fallback { return }
+    if program != 0 { Backend.gl_detach(program, stage) }
+    rl_unload_shader(stage)
+}
+
+/// Missing stages reuse the default program's compiled shaders. Dispose of
+/// transient stages after linking, including on a failed compile or link.
+pub fn rl_load_shader_program(vs_code: Option<str>, fs_code: Option<str>) -> u32 needs { Backend } {
+    if !Backend.gl_texture_caps().ready { return 0 }
+    let default_vs = Backend.gl_default_stage(true)
+    let default_fs = Backend.gl_default_stage(false)
+    let vs = if vs_code is .Some(code) { rl_load_shader(code, RL_VERTEX_SHADER) } else { default_vs }
+    let fs = if fs_code is .Some(code) { rl_load_shader(code, RL_FRAGMENT_SHADER) } else { default_fs }
+    if vs == default_vs && fs == default_fs { return rl_get_shader_id_default() }
+    let program: u32 = if vs == 0 || fs == 0 { 0 } else { rl_load_shader_program_ex(vs, fs) }
+    gl_release_stage(program, vs, default_vs)
+    gl_release_stage(program, fs, default_fs)
+    if program == 0 && vs != 0 && fs != 0 { return rl_get_shader_id_default() }
+    program
+}

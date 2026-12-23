@@ -1,0 +1,30 @@
+namespace raylib
+
+/// Receive the fully formatted trace message as a borrowed byte slice.
+/// Registration is process-wide. Use .None to restore raylib's default logger.
+pub fn set_trace_log_callback(callback: Option<std.ffi.CFn<fn(i32, [u8]) -> ()>>) needs { Backend } {
+    Backend.register_trace(callback)
+}
+
+/// Install a process-wide loader. Return the required byte count when output
+/// is empty, then fill it and return the same count. A negative count fails
+/// the read. The empty file case returns zero on both calls.
+pub fn set_load_file_data_callback(callback: Option<std.ffi.CFn<fn([u8], mut [u8]) -> i32>>) needs { Backend } {
+    Backend.register_data_loader(callback)
+}
+
+/// Install a process-wide text loader with the same two-call contract as
+/// set_load_file_data_callback. Return the byte count without a NUL terminator.
+pub fn set_load_file_text_callback(callback: Option<std.ffi.CFn<fn([u8], mut [u8]) -> i32>>) needs { Backend } {
+    Backend.register_text_loader(callback)
+}
+
+/// The path and contents are borrowed for one call. A false result fails the write.
+pub fn set_save_file_data_callback(callback: Option<std.ffi.CFn<fn([u8], [u8]) -> bool>>) needs { Backend } {
+    Backend.register_data_saver(callback)
+}
+
+/// Receive the path and text without NUL terminators. Use .None to unregister.
+pub fn set_save_file_text_callback(callback: Option<std.ffi.CFn<fn([u8], [u8]) -> bool>>) needs { Backend } {
+    Backend.register_text_saver(callback)
+}

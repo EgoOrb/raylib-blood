@@ -1,0 +1,101 @@
+// Ported from rcore.c. Device reads come from one platform event queue.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct ButtonState {
+    now: u8
+    before: u8
+    repeat: u8
+    touch: u8
+    previous_touch: u8
+}
+
+@repr(C) @derive(Copy)
+priv struct MouseState {
+    position: Vector2
+    previous: Vector2
+    offset: Vector2
+    scale: Vector2
+}
+
+priv fn pressed(b: ButtonState) -> bool {
+    (b.now == 1 && b.before == 0) || (b.touch == 1 && b.previous_touch == 0)
+}
+
+priv fn down(b: ButtonState) -> bool { b.now == 1 || b.touch == 1 }
+
+priv fn released(b: ButtonState) -> bool {
+    (b.now == 0 && b.before == 1) || (b.touch == 0 && b.previous_touch == 1)
+}
+
+pub fn is_key_pressed(key: i32) -> bool needs { Backend } { pressed(Backend.key(key)) }
+pub fn is_key_pressed_repeat(key: i32) -> bool needs { Backend } { Backend.key(key).repeat == 1 }
+pub fn is_key_down(key: i32) -> bool needs { Backend } { down(Backend.key(key)) }
+pub fn is_key_released(key: i32) -> bool needs { Backend } { released(Backend.key(key)) }
+pub fn is_key_up(key: i32) -> bool needs { Backend } {
+    key > 0 && key < 512 && Backend.key(key).now == 0
+}
+
+pub fn is_mouse_button_pressed(button: i32) -> bool needs { Backend } { pressed(Backend.mouse_button(button)) }
+pub fn is_mouse_button_released(button: i32) -> bool needs { Backend } { released(Backend.mouse_button(button)) }
+pub fn is_mouse_button_down(button: i32) -> bool needs { Backend } { down(Backend.mouse_button(button)) }
+pub fn is_mouse_button_up(button: i32) -> bool needs { Backend } {
+    if button < 0 || button > MOUSE_BUTTON_BACK { return false }
+    let b = Backend.mouse_button(button)
+    b.now == 0 && b.touch == 0
+}
+
+pub fn get_mouse_position() -> Vector2 needs { Backend } {
+    let m = Backend.mouse()
+    vector2_multiply(vector2_add(m.position, m.offset), m.scale)
+}
+
+pub fn get_mouse_delta() -> Vector2 needs { Backend } {
+    let m = Backend.mouse()
+    vector2_multiply(vector2_subtract(m.position, m.previous), m.scale)
+}
+
+pub fn get_mouse_x() -> i32 needs { Backend } { get_mouse_position().x.to_i32_sat() }
+pub fn get_mouse_y() -> i32 needs { Backend } { get_mouse_position().y.to_i32_sat() }
+pub fn get_touch_x() -> i32 needs { Backend } { get_touch_position(0).x.to_i32_sat() }
+pub fn get_touch_y() -> i32 needs { Backend } { get_touch_position(0).y.to_i32_sat() }
+
+pub fn get_mouse_wheel_move() -> f32 needs { Backend } {
+    let v = get_mouse_wheel_move_v()
+    if std.f32.abs(v.x) > std.f32.abs(v.y) { v.x } else { v.y }
+}
+
+pub fn is_gamepad_button_pressed(gamepad: i32, button: i32) -> bool needs { Backend } {
+    is_gamepad_available(gamepad) && pressed(Backend.pad_button(gamepad, button))
+}
+
+pub fn is_gamepad_button_released(gamepad: i32, button: i32) -> bool needs { Backend } {
+    is_gamepad_available(gamepad) && released(Backend.pad_button(gamepad, button))
+}
+
+pub fn is_gamepad_button_down(gamepad: i32, button: i32) -> bool needs { Backend } {
+    is_gamepad_available(gamepad) && down(Backend.pad_button(gamepad, button))
+}
+
+pub fn is_gamepad_button_up(gamepad: i32, button: i32) -> bool needs { Backend } {
+    button >= 0 && button < 32 && is_gamepad_available(gamepad) && Backend.pad_button(gamepad, button).now == 0
+}
+
+pub fn get_touch_position(index: i32) -> Vector2 needs { Backend } {
+    if index < 0 || index >= 8 { return Vector2 { x: -1.0, y: -1.0 } }
+    Backend.touch_at(index)
+}
+
+pub fn get_touch_point_id(index: i32) -> i32 needs { Backend } {
+    if index < 0 || index >= 8 { return -1 }
+    Backend.touch_id(index)
+}
+
+pub fn get_gamepad_axis_movement(gamepad: i32, axis: i32) -> f32 needs { Backend } {
+    let trigger = axis == GAMEPAD_AXIS_LEFT_TRIGGER || axis == GAMEPAD_AXIS_RIGHT_TRIGGER
+    let rest: f32 = if trigger { -1.0 } else { 0.0 }
+    if axis < 0 || axis >= 8 || !is_gamepad_available(gamepad) { return rest }
+    let raw = Backend.gamepad_axis(gamepad, axis)
+    let movement = if trigger { raw } else { std.f32.abs(raw) }
+    if movement > rest { raw } else { rest }
+}

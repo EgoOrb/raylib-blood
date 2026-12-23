@@ -1,0 +1,287 @@
+// Adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+pub fn get_image_alpha_border(image: Image, threshold: f32) -> Rectangle {
+    if !has_pixels(image) { return image_rect(0, 0, 0, 0) }
+    let limit = color_byte(threshold*255.0)
+    let left = image.width
+    let top = image.height
+    let right: i32 = 0
+    let bottom: i32 = 0
+    for y in 0..image.height {
+        for x in 0..image.width {
+            if read_color(image, y*image.width + x).a > limit {
+                left = std.num.min(left, x)
+                top = std.num.min(top, y)
+                right = std.num.max(right, x + 1)
+                bottom = std.num.max(bottom, y + 1)
+            }
+        }
+    }
+    if right == 0 { return image_rect(0, 0, 0, 0) }
+    image_rect(left, top, right - left, bottom - top)
+}
+
+pub fn image_alpha_crop(mut image: Image, threshold: f32) {
+    let border = get_image_alpha_border(image, threshold)
+    image_crop(mut image, border)
+}
+
+pub fn image_alpha_clear(mut image: Image, color: Color, threshold: f32) {
+    let format = image.format
+    if !has_pixels(image) || image_channels(format)%2 != 0 { return }
+    let limit = color_byte(threshold*255.0)
+    for i in 0..(image.width*image.height) {
+        let p = pixel_at_mut(mut image, i)
+        if format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA {
+            if p[1] <= limit {
+                p[0] = color.r
+                p[1] = color.a
+            }
+        } else if format == PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 {
+            if threshold >= 0.5 || (std.bytes.load_u16_le(p, 0) & 1) == 0 {
+                let c = color
+                c.a = if color.a < 128 { 0 } else { 255 }
+                set_pixel_color(mut p, c, format)
+            }
+        } else if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 {
+            if p[3] <= limit { set_pixel_color(mut p, color, format) }
+        } else if format == PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 {
+            if (std.bytes.load_u16_le(p, 0) & 15) <= color_byte(threshold*15.0).to_u16() { set_pixel_color(mut p, color, format) }
+        } else if unpack_pixel(p, format).w <= threshold {
+            set_pixel_color(mut p, color, format)
+        }
+    }
+}
+
+pub fn image_alpha_mask(mut image: Image, mask: Image) {
+    if !has_pixels(image) || !has_pixels(mask) || image.width != mask.width || image.height != mask.height { return }
+    let gray = image.format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE
+    let format = if gray { PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA } else { PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+    let out = allocate_image(image.width, image.height, format)
+    if out.data.is_empty() { return }
+    for i in 0..(image.width*image.height) {
+        let alpha = if mask.format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE {
+            mask.data[i.to_u64()]
+        } else {
+            color_byte(gray_value(unpack_pixel(pixel_at(mask, i), mask.format))*255.0)
+        }
+        let p = pixel_at_mut(mut out, i)
+        if gray {
+            p[0] = image.data[i.to_u64()]
+            p[1] = alpha
+        } else {
+            let c = read_color(image, i)
+            c.a = alpha
+            set_pixel_color(mut p, c, format)
+        }
+    }
+    replace_image(mut image, move out)
+}
+
+// Filters convert from RGBA back to the source format with ImageFormat's
+// luminance rule. SetPixelColor alone uses the red channel for R16 and R32.
+priv fn filtered_pixel(mut image: Image, i: i32, c: Color) {
+    let format = image.format
+    if image.format == PIXELFORMAT_UNCOMPRESSED_R16 || image.format == PIXELFORMAT_UNCOMPRESSED_R32 {
+        let v = color_normalize(c)
+        v.x = gray_value(v)
+        pack_pixel(mut pixel_at_mut(mut image, i), format, v)
+    } else {
+        write_color(mut image, i, c)
+    }
+}
+
+priv fn filter_image(mut image: Image, filter: Color -> Color) {
+    if !has_pixels(image) { return }
+    for i in 0..(image.width*image.height) {
+        let c = filter(read_color(image, i))
+        filtered_pixel(mut image, i, c)
+    }
+}
+
+pub fn image_alpha_premultiply(mut image: Image) {
+    filter_image(mut image) { c =>
+        let a = c.a.to_f32()/255.0
+        Color { r: (c.r.to_f32()*a).to_u8(), g: (c.g.to_f32()*a).to_u8(), b: (c.b.to_f32()*a).to_u8(), a: c.a }
+    }
+}
+
+pub fn image_color_tint(mut image: Image, tint: Color) {
+    filter_image(mut image) { c => color_tint(c, tint) }
+}
+
+pub fn image_color_invert(mut image: Image) {
+    filter_image(mut image) { c => Color { r: 255 - c.r, g: 255 - c.g, b: 255 - c.b, a: c.a } }
+}
+
+pub fn image_color_grayscale(mut image: Image) needs { Backend } {
+    image_format(mut image, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE)
+}
+
+pub fn image_color_contrast(mut image: Image, contrast: i32) {
+    let base = (100.0 + std.num.clamp(contrast, -100, 100).to_f32())/100.0
+    let gain = base*base
+    filter_image(mut image) { c =>
+        Color { r: contrast_channel(c.r, gain), g: contrast_channel(c.g, gain), b: contrast_channel(c.b, gain), a: c.a }
+    }
+}
+
+pub fn image_color_brightness(mut image: Image, brightness: i32) {
+    let delta = std.num.clamp(brightness, -255, 255)
+    filter_image(mut image) { c =>
+        Color {
+            r: std.num.clamp(c.r.to_i32() + delta, 0, 255).to_u8()
+            g: std.num.clamp(c.g.to_i32() + delta, 0, 255).to_u8()
+            b: std.num.clamp(c.b.to_i32() + delta, 0, 255).to_u8()
+            a: c.a
+        }
+    }
+}
+
+pub fn image_color_replace(mut image: Image, color: Color, replacement: Color) needs { Backend } {
+    if !has_pixels(image) { return }
+    if image_channels(image.format)%2 == 0 || image.format == PIXELFORMAT_UNCOMPRESSED_R16 || image.format == PIXELFORMAT_UNCOMPRESSED_R32 {
+        image_format(mut image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    }
+    filter_image(mut image) { c => if color_is_equal(c, color) { replacement } else { c } }
+}
+
+priv fn accumulate_pixel(mut total: Vector4, c: Vector4, weight: f32) {
+    total.x += c.x*weight
+    total.y += c.y*weight
+    total.z += c.z*weight
+    total.w += c.w*weight
+}
+
+/// Apply a row-major square kernel. Out-of-bounds samples use the nearest edge pixel.
+pub fn image_kernel_convolution(mut image: Image, kernel: [f32]) needs { Backend } {
+    if !has_pixels(image) || kernel.len() == 0 || kernel.len() > 2147483647 { return }
+    let side = kernel.len().isqrt().to_i32()
+    if (side*side).to_u64() != kernel.len() { return }
+    let out = allocate_image(image.width, image.height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if out.data.is_empty() { return }
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let total = Vector4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+            for j in 0..side {
+                let row = std.num.clamp(y + (j - side/2), 0, image.height - 1)
+                for i in 0..side {
+                    let col = std.num.clamp(x + (i - side/2), 0, image.width - 1)
+                    let v = color_normalize(read_color(image, row*image.width + col))
+                    accumulate_pixel(mut total, v, kernel[(j*side + i).to_u64()])
+                }
+            }
+            write_color(mut out, y*image.width + x, color_from_normalized(total))
+        }
+    }
+    image_format(mut out, image.format)
+    replace_image(mut image, move out)
+}
+
+// One sliding window per line. The vertical pass truncates to bytes, matching rtextures.
+priv fn box_pass(src: [Vector4], mut dst: [Vector4], width: i32, height: i32, radius: i32, vertical: bool) {
+    let lines = if vertical { width } else { height }
+    let length = if vertical { height } else { width }
+    let step = if vertical { width } else { 1 }
+    let half = std.num.min(radius, length)
+    for row in 0..lines {
+        let first = if vertical { row } else { row*width }
+        let sum = Vector4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+        let count = half
+        for i in 0..half { accumulate_pixel(mut sum, src[(first + i*step).to_u64()], 1.0) }
+        for i in 0..length {
+            if i > half {
+                accumulate_pixel(mut sum, src[(first + (i - half - 1)*step).to_u64()], -1.0)
+                count -= 1
+            }
+            if i < length - half {
+                accumulate_pixel(mut sum, src[(first + (i + half)*step).to_u64()], 1.0)
+                count += 1
+            }
+            let n = count.to_f32()
+            let v = Vector4 { x: sum.x/n, y: sum.y/n, z: sum.z/n, w: sum.w/n }
+            if vertical {
+                v.x = color_byte(v.x).to_f32()
+                v.y = color_byte(v.y).to_f32()
+                v.z = color_byte(v.z).to_f32()
+                v.w = color_byte(v.w).to_f32()
+            }
+            dst[(first + i*step).to_u64()] = v
+        }
+    }
+}
+
+pub fn image_blur_gaussian(mut image: Image, blur_size: i32) {
+    if !has_pixels(image) || blur_size < 0 { return }
+    image_alpha_premultiply(mut image)
+    let count = (image.width*image.height).to_u64()
+    let a: Vec<Vector4> = Vec.with_capacity(count)
+    let b: Vec<Vector4> = Vec.with_capacity(count)
+    for i in 0..count {
+        let c = read_color(image, i.to_i32())
+        let v = Vector4 { x: c.r.to_f32(), y: c.g.to_f32(), z: c.b.to_f32(), w: c.a.to_f32() }
+        a.push(v)
+        b.push(v)
+    }
+    for _ in 0..4 {
+        box_pass(a, mut b.items.slice_mut(0, count), image.width, image.height, blur_size, false)
+        box_pass(b, mut a.items.slice_mut(0, count), image.width, image.height, blur_size, true)
+    }
+    for i in 0..count {
+        let v = a[i]
+        let c = BLANK
+        if v.w > 0.0 {
+            let alpha = v.w/255.0
+            c = Color { r: color_byte(v.x/alpha), g: color_byte(v.y/alpha), b: color_byte(v.z/alpha), a: v.w.to_u8() }
+        }
+        filtered_pixel(mut image, i.to_i32(), c)
+    }
+}
+
+priv fn diffuse_error(mut colors: Vec<Color>, index: i32, er: i32, eg: i32, eb: i32, weight: i32) {
+    let c = colors[index.to_u64()]
+    c.r = std.num.min(c.r.to_i32() + er*weight/16, 255).to_u8()
+    c.g = std.num.min(c.g.to_i32() + eg*weight/16, 255).to_u8()
+    c.b = std.num.min(c.b.to_i32() + eb*weight/16, 255).to_u8()
+    colors[index.to_u64()] = c
+}
+
+/// Floyd-Steinberg error diffusion. Custom 16-bit layouts have format 0, as in raylib.
+pub fn image_dither(mut image: Image, r_bpp: i32, g_bpp: i32, b_bpp: i32, a_bpp: i32) {
+    if !has_pixels(image) { return }
+    for bits in [r_bpp, g_bpp, b_bpp, a_bpp] { if bits < 0 || bits > 8 { return } }
+    if r_bpp + g_bpp + b_bpp + a_bpp > 16 { return }
+    let colors = load_image_colors(image)
+    if colors.is_empty() { return }
+    let out = allocate_image(image.width, image.height, PIXELFORMAT_UNCOMPRESSED_R5G6B5)
+    if out.data.is_empty() { return }
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let i = y*image.width + x
+            let c = colors[i.to_u64()]
+            let r = c.r.to_i32() >> (8 - r_bpp)
+            let g = c.g.to_i32() >> (8 - g_bpp)
+            let b = c.b.to_i32() >> (8 - b_bpp)
+            let a = c.a.to_i32() >> (8 - a_bpp)
+            let er = c.r.to_i32() - (r << (8 - r_bpp))
+            let eg = c.g.to_i32() - (g << (8 - g_bpp))
+            let eb = c.b.to_i32() - (b << (8 - b_bpp))
+            if x + 1 < image.width { diffuse_error(mut colors, i + 1, er, eg, eb, 7) }
+            if y + 1 < image.height {
+                let below = i + image.width
+                if x > 0 { diffuse_error(mut colors, below - 1, er, eg, eb, 3) }
+                diffuse_error(mut colors, below, er, eg, eb, 5)
+                if x + 1 < image.width { diffuse_error(mut colors, below + 1, er, eg, eb, 1) }
+            }
+            let packed = (r << (g_bpp + b_bpp + a_bpp)) | (g << (b_bpp + a_bpp)) | (b << a_bpp) | a
+            let encoded = pixel_at_mut(mut out, i)
+            std.bytes.store_u16_le_slice(mut encoded, 0, packed.to_u16())
+        }
+    }
+    out.format = if r_bpp == 5 && g_bpp == 6 && b_bpp == 5 && a_bpp == 0 { PIXELFORMAT_UNCOMPRESSED_R5G6B5 }
+        else if r_bpp == 5 && g_bpp == 5 && b_bpp == 5 && a_bpp == 1 { PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 }
+        else if r_bpp == 4 && g_bpp == 4 && b_bpp == 4 && a_bpp == 4 { PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 }
+        else { 0 }
+    replace_image(mut image, move out)
+}

@@ -1,0 +1,285 @@
+namespace raylib
+
+test "owned images, deep copy, extraction and palette" {
+    provide { Backend } {
+        let c = get_color(0x80402010)
+        let image = gen_image_checked(5, 3, 2, 1, c, WHITE)
+        defer unload_image(move image)
+        assert is_image_valid(image) && image.mipmaps == 1
+        assert color_is_equal(get_image_color(image, 0, 0), c)
+        assert color_is_equal(get_image_color(image, 1, 1), WHITE)
+        assert color_is_equal(get_image_color(image, -1, 0), BLANK)
+        let copy = image_copy(image)
+        defer unload_image(move copy)
+        image_draw_pixel(mut copy, 0, 0, WHITE)
+        assert color_is_equal(get_image_color(image, 0, 0), c)
+        assert color_is_equal(get_image_color(copy, 0, 0), WHITE)
+        let crop = image_from_image(copy, image_rect(1, 1, 3, 2))
+        defer unload_image(move crop)
+        assert crop.width == 3 && crop.height == 2
+        let channel = image_from_channel(crop, 3)
+        defer unload_image(move channel)
+        assert channel.data[1] == 16 && channel.data[0] == 255
+        let count: i32 = 0
+        let palette = load_image_palette(crop, 3, mut count)
+        defer unload_image_palette(move palette)
+        assert count == 2
+        assert color_is_equal(palette[0], WHITE) && color_is_equal(palette[1], c)
+        assert color_is_equal(palette[2], BLANK)
+        let colors = load_image_colors(crop)
+        defer unload_image_colors(move colors)
+        assert color_is_equal(colors[3], c)
+        assert !is_image_valid(gen_image_color(-1, 1, BLACK))
+        assert !is_image_valid(image_from_image(copy, image_rect(7, 0, 1, 1)))
+    }
+}
+
+test "procedural images preserve endpoints" {
+    provide { Backend } {
+        let line = gen_image_gradient_linear(5, 3, 90, BLACK, WHITE)
+        defer unload_image(move line)
+        assert get_image_color(line, 0, 1).r == 0 && get_image_color(line, 4, 1).r == 255
+        let radial = gen_image_gradient_radial(6, 4, 0.0, WHITE, BLACK)
+        defer unload_image(move radial)
+        assert get_image_color(radial, 3, 2).r == 255 && get_image_color(radial, 4, 2).r == 127
+        let square = gen_image_gradient_square(6, 4, 0.0, WHITE, BLACK)
+        defer unload_image(move square)
+        assert get_image_color(square, 3, 2).r == 255 && get_image_color(square, 0, 0).r == 0
+        let text = gen_image_text(3, 2, "abcd")
+        defer unload_image(move text)
+        assert text.data[3] == 100 && text.data[4] == 0
+        let white = gen_image_white_noise(4, 4, 1.0)
+        defer unload_image(move white)
+        assert get_image_color(white, 2, 2).r == 255
+        let cells = gen_image_cellular(4, 4, 1)
+        defer unload_image(move cells)
+        assert get_image_color(cells, 1, 2).r == 0
+    }
+}
+
+test "cropping, rotation and canvas preserve pixel layout" {
+    provide { Backend } {
+        let image = gen_image_text(3, 2, "abcdef")
+        image_flip_vertical(mut image)
+        assert image.data[0] == 100
+        image_flip_horizontal(mut image)
+        assert image.data[0] == 102
+        image_rotate_cw(mut image)
+        assert image.width == 2 && image.height == 3 && image.data[0] == 99
+        image_rotate_ccw(mut image)
+        image_rotate(mut image, 180)
+        assert image.width == 3 && image.height == 2 && image.data[0] == 97
+        image_to_pot(mut image, WHITE)
+        assert image.width == 4 && image.data[3] == 255
+        image_crop(mut image, image_rect(-1, 0, 4, 8))
+        assert image.width == 3 && image.height == 2 && image.data[5] == 102
+        image_resize_canvas(mut image, 2, 3, -1, 1, BLACK)
+        assert image.data[0] == 0 && image.data[2] == 98 && image.data[5] == 102
+        unload_image(move image)
+    }
+}
+
+test "resize nearest, mipmaps, and format conversion" {
+    provide { Backend } {
+        let image = gen_image_checked(2, 1, 1, 1, WHITE, BLACK)
+        image_resize_nn(mut image, 4, 3)
+        assert image.width == 4 && image.height == 3
+        assert get_image_color(image, 1, 2).r == 255 && get_image_color(image, 2, 1).r == 0
+        image_mipmaps(mut image)
+        assert image.mipmaps == 3
+        image_format(mut image, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE)
+        assert image.mipmaps == 3 && image.format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE
+        let copy = image_copy(image)
+        assert copy.data[14] == image.data[14]
+        unload_image(move copy)
+        unload_image(move image)
+    }
+}
+
+test "alpha masking, clearing and cropping" {
+    provide { Backend } {
+        let image = gen_image_color(4, 3, WHITE)
+        let mask = gen_image_color(4, 3, BLACK)
+        write_color(mut mask, 6, WHITE)
+        image_alpha_mask(mut image, mask)
+        unload_image(move mask)
+        let bounds = get_image_alpha_border(image, 0.0)
+        assert bounds.x == 2.0 && bounds.y == 1.0 && bounds.width == 1.0 && bounds.height == 1.0
+        image_alpha_clear(mut image, BLANK, 0.5)
+        assert color_is_equal(get_image_color(image, 1, 1), BLANK)
+        image_alpha_crop(mut image, 0.1)
+        assert image.width == 1 && image.height == 1 && color_is_equal(get_image_color(image, 0, 0), WHITE)
+        unload_image(move image)
+    }
+}
+
+test "image filters preserve alpha and use the original format" {
+    provide { Backend } {
+        let image = gen_image_color(4, 4, WHITE)
+        image_color_invert(mut image)
+        assert color_is_equal(get_image_color(image, 0, 0), BLACK)
+        image_color_brightness(mut image, 200)
+        image_color_contrast(mut image, 100)
+        image_color_tint(mut image, get_color(0x80402080))
+        assert color_is_equal(get_image_color(image, 0, 0), get_color(0x80402080))
+        image_alpha_premultiply(mut image)
+        assert color_is_equal(get_image_color(image, 0, 0), get_color(0x40201080))
+        image_color_replace(mut image, get_color(0x40201080), WHITE)
+        image_color_grayscale(mut image)
+        assert image.format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE && image.data[0] == 255
+        unload_image(move image)
+    }
+}
+
+test "square convolution, blur and sixteen bit dither" {
+    provide { Backend } {
+        let image = gen_image_checked(5, 3, 1, 1, BLACK, WHITE)
+        image_kernel_convolution(mut image, [0.0, 0.0, 1.0, 0.0])
+        assert get_image_color(image, 1, 0).r == 0
+        assert get_image_color(image, 2, 0).r == 255
+        image_blur_gaussian(mut image, 8)
+        let gray = get_image_color(image, 0, 0)
+        assert gray.r > 0 && gray.r < 255 && gray.a == 255
+        assert color_is_equal(gray, get_image_color(image, 3, 2))
+        image_dither(mut image, 5, 6, 5, 0)
+        assert image.format == PIXELFORMAT_UNCOMPRESSED_R5G6B5
+        assert get_image_color(image, 0, 0).a == 255
+        unload_image(move image)
+    }
+}
+
+test "perlin field starts at mid gray" {
+    provide { Backend } {
+        let image = gen_image_perlin_noise(9, 4, 0, 0, 1.0)
+        assert color_is_equal(get_image_color(image, 0, 0), get_color(0x7f7f7fff))
+        let c = get_image_color(image, 3, 1)
+        assert c.r == c.g && c.g == c.b && c.a == 255
+        unload_image(move image)
+    }
+}
+
+test "rasterized lines and triangles clip at the image boundary" {
+    provide { Backend } {
+        let image = gen_image_color(7, 5, BLACK)
+        let a = Vector2 { x: 1.0, y: 1.0 }
+        let b = Vector2 { x: 5.0, y: 1.0 }
+        let c = Vector2 { x: 1.0, y: 5.0 }
+        let d = Vector2 { x: 5.0, y: 5.0 }
+        image_draw_line(mut image, 8, 0, -2, 4, WHITE)
+        assert get_image_color(image, 3, 2).r == 255
+        image_draw_line_ex(mut image, a, b, 2, WHITE)
+        assert get_image_color(image, 1, 2).r == 255
+        image_draw_line_strip(mut image, [a, b, c], BLACK)
+        image_draw_triangle_fan(mut image, [a, b, d, c], WHITE)
+        assert get_image_color(image, 4, 4).r == 255
+        image_draw_triangle_strip(mut image, [a, c, b, d], BLACK)
+        assert get_image_color(image, 4, 4).r == 0
+        image_draw_triangle_lines(mut image, a, b, c, WHITE)
+        image_clear_background(mut image, BLACK)
+        image_draw_triangle_gradient(mut image, a, b, c, WHITE, BLACK, BLACK)
+        assert get_image_color(image, 1, 1).r == 255 && get_image_color(image, 5, 1).r == 0
+        image_draw_pixel_v(mut image, b, WHITE)
+        assert get_image_color(image, 5, 1).r == 255
+        unload_image(move image)
+    }
+}
+
+test "rectangles, circles and gradients respect clipping and sample centers" {
+    provide { Backend } {
+        let image = gen_image_color(8, 8, BLACK)
+        let center = Vector2 { x: 4.0, y: 4.0 }
+        image_draw_rectangle_v(mut image, center, center, WHITE)
+        assert get_image_color(image, 7, 7).r == 255
+        image_draw_rectangle_lines(mut image, -1, -1, 9, 9, BLACK)
+        assert get_image_color(image, 7, 7).r == 0
+        image_draw_rectangle_pro(mut image, image_rect(1, 1, 3, 5), Vector2 { x: 1.0, y: 2.0 }, 90.0, WHITE)
+        assert get_image_color(image, 0, 2).r == 255
+        image_draw_rectangle_gradient_ex(mut image, image_rect(0, 0, 8, 8), BLACK, BLACK, WHITE, WHITE)
+        assert get_image_color(image, 4, 5).r == 127
+        image_draw_circle_v(mut image, center, 3, WHITE)
+        image_draw_circle_lines_v(mut image, center, 3, BLACK)
+        assert get_image_color(image, 4, 4).r == 255 && get_image_color(image, 4, 1).r == 0
+        image_draw_circle_gradient(mut image, Vector2 { x: 4.5, y: 4.5 }, 2.0, BLACK, WHITE)
+        assert get_image_color(image, 4, 4).r == 0 && get_image_color(image, 5, 4).r == 127
+        unload_image(move image)
+    }
+}
+
+test "blit clips rows, scales, rotates and respects source alpha" {
+    provide { Backend } {
+        let dst = gen_image_color(8, 8, BLACK)
+        let src = gen_image_checked(2, 2, 1, 1, BLANK, WHITE)
+        image_draw_image(mut dst, src, -1, 1, WHITE)
+        assert get_image_color(dst, 0, 1).r == 255 && get_image_color(dst, 0, 2).r == 0
+        let pos = Vector2 { x: 4.0, y: 4.0 }
+        image_draw_image_rec(mut dst, src, image_rect(1, 0, 1, 1), pos, get_color(0xff0000ff))
+        assert color_is_equal(get_image_color(dst, 4, 4), get_color(0xff0000ff))
+        image_draw_image_ex(mut dst, src, pos, 90.0, 2.0, WHITE)
+        assert get_image_color(dst, 3, 7).r == 255
+        let snapshot = image_copy(dst)
+        image_draw_image(mut dst, snapshot, 2, 0, WHITE)
+        assert color_is_equal(get_image_color(dst, 6, 4), get_color(0xff0000ff))
+        unload_image(move src)
+        unload_image(move dst)
+    }
+}
+
+test "single-channel float blurs use luminance on conversion back" {
+    provide { Backend } {
+        for format in [PIXELFORMAT_UNCOMPRESSED_R16, PIXELFORMAT_UNCOMPRESSED_R32] {
+            let image = gen_image_color(3, 3, WHITE)
+            image_format(mut image, format)
+            image_blur_gaussian(mut image, 1)
+            assert image.format == format && get_image_color(image, 1, 1).r == 22
+            unload_image(move image)
+        }
+    }
+}
+
+test "an image owns its buffer and validates the whole mip chain" {
+    let bad: Vec<u8> = [0, 1, 2, 3]
+    assert !is_image_valid(image_from_bytes(move bad, 2, 2, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 2))
+    let bytes: Vec<u8> = [1, 2, 3, 4, 5]
+    let image = image_from_bytes(move bytes, 2, 2, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 2)
+    assert image_width(image) == 2 && image_height(image) == 2 && image_mipmap_count(image) == 2
+    assert image_pixel_format(image) == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE
+    assert image_bytes(image).len() == 5 && image_bytes(image)[4] == 5
+    let edit = image_bytes_mut(mut image)
+    edit[0] = 92
+    assert get_image_color(image, 0, 0).r == 92
+    assert color_is_equal(get_image_color(image, 0, 2), BLANK)
+    let invalid = Image { width: 3, height: 3, format: PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, mipmaps: 1, data: [1] }
+    assert !is_image_valid(invalid)
+    assert color_is_equal(get_image_color(invalid, 2, 2), BLANK)
+    image_draw_pixel(mut invalid, 2, 2, WHITE)
+    assert image_bytes(invalid)[0] == 1
+}
+
+test "mip sizes include partial compressed blocks and stop after the final texel" {
+    let astc = PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA
+    let dxt = PIXELFORMAT_COMPRESSED_DXT1_RGB
+    assert mip_bytes(8, 8, astc, 4) == 64
+    assert mip_bytes(8, 8, astc, 5) == 0
+    assert mip_bytes(8, 1, dxt, 4) == 40
+    assert mip_bytes(1, 1, dxt, 2) == 0
+    assert mip_bytes(16384, 30000, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 2) == 0
+    let short: Vec<u8> = Vec.filled(63, 0)
+    assert !is_image_valid(image_from_bytes(move short, 8, 8, astc, 4))
+    let complete: Vec<u8> = Vec.filled(64, 0)
+    let texture = image_from_bytes(move complete, 8, 8, astc, 4)
+    assert is_image_valid(texture) && !has_pixels(texture)
+    assert color_is_equal(get_image_color(texture, 1, 1), BLANK)
+}
+
+test "raster operations clip extreme coordinates before indexing" {
+    let dst = gen_image_color(2, 2, BLACK)
+    let p = Vector2 { x: 1.0e11, y: 1.0e11 }
+    let q = Vector2 { x: -1.0e11, y: -1.0e11 }
+    let r = Vector2 { x: -1.0e11, y: 1.0e11 }
+    image_draw_line_ex(mut dst, p, q, std.i32.MAX, WHITE)
+    assert color_is_equal(get_image_color(dst, 0, 0), WHITE)
+    image_draw_triangle_gradient(mut dst, p, q, r, RED, GREEN, BLUE)
+    image_draw_circle(mut dst, std.i32.MAX, std.i32.MIN, 5, WHITE)
+    image_draw_circle(mut dst, 1, 0, std.i32.MAX, GREEN)
+    assert color_is_equal(get_image_color(dst, 1, 1), GREEN)
+}

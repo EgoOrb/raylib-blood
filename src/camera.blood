@@ -1,0 +1,277 @@
+// Ported from rcamera.h and rcore.c (raylib 6.5-dev, zlib license).
+// Copyright (c) 2022-2026 Christoph Wagner (@Crydsch) and Ramon Santamaria (@raysan5)
+//
+// This software is provided "as-is", without any express or implied warranty. In no event
+// will the authors be held liable for any damages arising from the use of this software.
+//
+// Permission is granted to anyone to use this software for any purpose, including commercial
+// applications, and to alter it and redistribute it freely, subject to the following restrictions:
+//
+//   1. The origin of this software must not be misrepresented; you must not claim that you
+//   wrote the original software. If you use this software in a product, an acknowledgment
+//   in the product documentation would be appreciated but is not required.
+//
+//   2. Altered source versions must be plainly marked as such, and must not be misrepresented
+//   as being the original software.
+//
+//   3. This notice may not be removed or altered from any source distribution.
+namespace raylib
+
+pub fn get_camera_forward(camera: Camera3D) -> Vector3 {
+    vector3_normalize(vector3_subtract(camera.target, camera.position))
+}
+
+pub fn get_camera_up(camera: Camera3D) -> Vector3 {
+    vector3_normalize(camera.up)
+}
+
+pub fn get_camera_right(camera: Camera3D) -> Vector3 {
+    vector3_normalize(vector3_cross_product(get_camera_forward(camera), get_camera_up(camera)))
+}
+
+// Project movement onto the world plane perpendicular to the dominant up axis.
+priv fn camera_planar_direction(direction: Vector3, up: Vector3) -> Vector3 {
+    let v = direction
+    if std.f32.abs(up.z) > 0.7071 {
+        v.z = 0.0
+    } else if std.f32.abs(up.x) > 0.7071 {
+        v.x = 0.0
+    } else {
+        v.y = 0.0
+    }
+    vector3_normalize(v)
+}
+
+priv fn move_camera_along(mut camera: Camera3D, direction: Vector3, distance: f32, planar: bool) {
+    let axis = if planar { camera_planar_direction(direction, camera.up) } else { direction }
+    let delta = vector3_scale(axis, distance)
+    camera.position = vector3_add(camera.position, delta)
+    camera.target = vector3_add(camera.target, delta)
+}
+
+pub fn camera_move_forward(mut camera: Camera3D, distance: f32, move_in_world_plane: bool) {
+    let forward = get_camera_forward(camera)
+    move_camera_along(mut camera, forward, distance, move_in_world_plane)
+}
+
+pub fn camera_move_up(mut camera: Camera3D, distance: f32) {
+    let up = get_camera_up(camera)
+    move_camera_along(mut camera, up, distance, false)
+}
+
+pub fn camera_move_right(mut camera: Camera3D, distance: f32, move_in_world_plane: bool) {
+    let right = get_camera_right(camera)
+    move_camera_along(mut camera, right, distance, move_in_world_plane)
+}
+
+/// Change the target distance without crossing through the target.
+pub fn camera_move_to_target(mut camera: Camera3D, delta: f32) {
+    let distance = vector3_distance(camera.position, camera.target) + delta
+    if distance <= 0.0 { distance = 0.001 }
+    let displacement = vector3_scale(get_camera_forward(camera), -distance)
+    camera.position = vector3_add(camera.target, displacement)
+}
+
+priv fn rotate_camera(mut camera: Camera3D, axis: Vector3, angle: f32, around_target: bool) {
+    let direction = vector3_subtract(camera.target, camera.position)
+    let rotated = vector3_rotate_by_axis_angle(direction, axis, angle)
+    if around_target {
+        camera.position = vector3_subtract(camera.target, rotated)
+    } else {
+        camera.target = vector3_add(camera.position, rotated)
+    }
+}
+
+/// Turn about the up axis in radians.
+pub fn camera_yaw(mut camera: Camera3D, angle: f32, rotate_around_target: bool) {
+    let up = get_camera_up(camera)
+    rotate_camera(mut camera, up, angle, rotate_around_target)
+}
+
+/// Tilt about the right axis in radians. A locked view stops just short of each pole.
+pub fn camera_pitch(mut camera: Camera3D, angle: f32, lock_view: bool, rotate_around_target: bool, rotate_up: bool) {
+    let pitch = angle
+    if lock_view {
+        let up = get_camera_up(camera)
+        let direction = vector3_subtract(camera.target, camera.position)
+        let upper = vector3_angle(up, direction) - 0.001
+        let lower = -vector3_angle(vector3_negate(up), direction) + 0.001
+        if pitch > upper { pitch = upper }
+        if pitch < lower { pitch = lower }
+    }
+    let right = get_camera_right(camera)
+    rotate_camera(mut camera, right, pitch, rotate_around_target)
+    if rotate_up { camera.up = vector3_rotate_by_axis_angle(camera.up, right, pitch) }
+}
+
+/// Turn about the forward axis in radians.
+pub fn camera_roll(mut camera: Camera3D, angle: f32) {
+    camera.up = vector3_rotate_by_axis_angle(camera.up, get_camera_forward(camera), angle)
+}
+
+pub fn get_camera_view_matrix(camera: Camera3D) -> Matrix {
+    matrix_look_at(camera.position, camera.target, camera.up)
+}
+
+pub fn get_camera_matrix(camera: Camera3D) -> Matrix {
+    get_camera_view_matrix(camera)
+}
+
+priv fn camera_projection(camera: Camera3D, aspect: f32, near: f32, far: f32) -> Matrix {
+    if camera.projection == CAMERA_PERSPECTIVE {
+        return matrix_perspective(camera.fovy * DEG2RAD, aspect, near, far)
+    }
+    if camera.projection == CAMERA_ORTHOGRAPHIC {
+        let top = camera.fovy / 2.0
+        let right = top * aspect
+        return matrix_ortho(-right, right, -top, top, near, far)
+    }
+    matrix_identity()
+}
+
+/// Standalone camera projection uses the default clip planes from rcamera.
+pub fn get_camera_projection_matrix(camera: Camera3D, aspect: f32) -> Matrix {
+    camera_projection(camera, aspect, RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR)
+}
+
+// Screen queries honor the clip planes currently selected in rlgl.
+priv fn viewport_projection(camera: Camera3D, width: i32, height: i32) -> Matrix needs { Backend } {
+    let aspect = width.to_f32() / height.to_f32()
+    camera_projection(camera, aspect, rl_get_cull_distance_near(), rl_get_cull_distance_far())
+}
+
+pub fn get_camera_matrix_2d(camera: Camera2D) -> Matrix {
+    let origin = matrix_translate(-camera.target.x, -camera.target.y, 0.0)
+    let rotation = matrix_rotate_z(camera.rotation * DEG2RAD)
+    let scale = matrix_scale(camera.zoom, camera.zoom, 1.0)
+    let translation = matrix_translate(camera.offset.x, camera.offset.y, 0.0)
+    matrix_multiply(matrix_multiply(origin, matrix_multiply(scale, rotation)), translation)
+}
+
+pub fn get_world_to_screen_2d(position: Vector2, camera: Camera2D) -> Vector2 {
+    vector2_transform(position, get_camera_matrix_2d(camera))
+}
+
+pub fn get_screen_to_world_2d(position: Vector2, camera: Camera2D) -> Vector2 {
+    vector2_transform(position, matrix_invert(get_camera_matrix_2d(camera)))
+}
+
+pub fn get_world_to_screen(position: Vector3, camera: Camera3D) -> Vector2 needs { Backend } {
+    get_world_to_screen_ex(position, camera, get_screen_width(), get_screen_height())
+}
+
+pub fn get_world_to_screen_ex(position: Vector3, camera: Camera3D, width: i32, height: i32) -> Vector2 needs { Backend } {
+    let projection = viewport_projection(camera, width, height)
+    let point = Vector4 { x: position.x, y: position.y, z: position.z, w: 1.0 }
+    let eye = quaternion_transform(point, get_camera_view_matrix(camera))
+    let clip = quaternion_transform(eye, projection)
+    Vector2 {
+        x: (clip.x / clip.w + 1.0) * 0.5 * width.to_f32()
+        y: (-clip.y / clip.w + 1.0) * 0.5 * height.to_f32()
+    }
+}
+
+pub fn get_screen_to_world_ray(position: Vector2, camera: Camera3D) -> Ray needs { Backend } {
+    get_screen_to_world_ray_ex(position, camera, get_screen_width(), get_screen_height())
+}
+
+pub fn get_screen_to_world_ray_ex(position: Vector2, camera: Camera3D, width: i32, height: i32) -> Ray needs { Backend } {
+    let x = 2.0 * position.x / width.to_f32() - 1.0
+    let y = 1.0 - 2.0 * position.y / height.to_f32()
+    let projection = viewport_projection(camera, width, height)
+    let inverse = inverse_view_projection(get_camera_view_matrix(camera), projection)
+    let near = unproject_point(Vector3 { x: x, y: y, z: 0.0 }, inverse)
+    let far = unproject_point(Vector3 { x: x, y: y, z: 1.0 }, inverse)
+    let origin = if camera.projection == CAMERA_ORTHOGRAPHIC {
+        // Parallel rays start at the cursor on the near plane.
+        unproject_point(Vector3 { x: x, y: y, z: -1.0 }, inverse)
+    } else if camera.projection == CAMERA_PERSPECTIVE {
+        camera.position
+    } else {
+        vector3_zero()
+    }
+    Ray { position: origin, direction: vector3_normalize(vector3_subtract(far, near)) }
+}
+
+/// Move forward/right/up, turn by yaw/pitch/roll in degrees, then adjust target distance.
+pub fn update_camera_pro(mut camera: Camera3D, movement: Vector3, rotation: Vector3, zoom: f32) {
+    camera_pitch(mut camera, -rotation.y * DEG2RAD, true, false, false)
+    camera_yaw(mut camera, -rotation.x * DEG2RAD, false)
+    camera_roll(mut camera, rotation.z * DEG2RAD)
+    camera_move_forward(mut camera, movement.x, true)
+    camera_move_right(mut camera, movement.y, true)
+    camera_move_up(mut camera, movement.z)
+    camera_move_to_target(mut camera, zoom)
+}
+
+priv const CAMERA_MOUSE_SENSITIVITY: f32 = 0.003
+
+priv fn camera_look(mut camera: Camera3D, dx: f32, dy: f32, locked: bool, orbit: bool) {
+    camera_yaw(mut camera, -dx * CAMERA_MOUSE_SENSITIVITY, orbit)
+    camera_pitch(mut camera, -dy * CAMERA_MOUSE_SENSITIVITY, locked, orbit, false)
+}
+
+priv fn camera_controls(mut camera: Camera3D, mode: i32, dt: f32) needs { Backend } {
+    let planar = mode == CAMERA_FIRST_PERSON || mode == CAMERA_THIRD_PERSON
+    let orbit = mode == CAMERA_THIRD_PERSON
+    let locked = mode == CAMERA_FREE || planar
+    let speed = 5.4 * dt
+    let turn = 0.03 * dt
+    if is_key_down(KEY_DOWN) { camera_pitch(mut camera, -turn, locked, orbit, false) }
+    if is_key_down(KEY_UP) { camera_pitch(mut camera, turn, locked, orbit, false) }
+    if is_key_down(KEY_RIGHT) { camera_yaw(mut camera, -turn, orbit) }
+    if is_key_down(KEY_LEFT) { camera_yaw(mut camera, turn, orbit) }
+    if is_key_down(KEY_Q) { camera_roll(mut camera, -turn) }
+    if is_key_down(KEY_E) { camera_roll(mut camera, turn) }
+
+    let mouse = get_mouse_delta()
+    if mode == CAMERA_FREE && is_mouse_button_down(MOUSE_BUTTON_MIDDLE) {
+        let pan = 2.0 * dt
+        if mouse.x > 0.0 { camera_move_right(mut camera, pan, planar) }
+        if mouse.x < 0.0 { camera_move_right(mut camera, -pan, planar) }
+        if mouse.y > 0.0 { camera_move_up(mut camera, -pan) }
+        if mouse.y < 0.0 { camera_move_up(mut camera, pan) }
+    } else {
+        camera_look(mut camera, mouse.x, mouse.y, locked, orbit)
+    }
+
+    if is_key_down(KEY_W) { camera_move_forward(mut camera, speed, planar) }
+    if is_key_down(KEY_A) { camera_move_right(mut camera, -speed, planar) }
+    if is_key_down(KEY_S) { camera_move_forward(mut camera, -speed, planar) }
+    if is_key_down(KEY_D) { camera_move_right(mut camera, speed, planar) }
+
+    if is_gamepad_available(0) {
+        let dx = get_gamepad_axis_movement(0, GAMEPAD_AXIS_RIGHT_X)
+        let dy = get_gamepad_axis_movement(0, GAMEPAD_AXIS_RIGHT_Y)
+        camera_look(mut camera, dx * 2.0, dy * 2.0, locked, orbit)
+        let x = get_gamepad_axis_movement(0, GAMEPAD_AXIS_LEFT_X)
+        let y = get_gamepad_axis_movement(0, GAMEPAD_AXIS_LEFT_Y)
+        if y <= -0.25 { camera_move_forward(mut camera, speed, planar) }
+        if x <= -0.25 { camera_move_right(mut camera, -speed, planar) }
+        if y >= 0.25 { camera_move_forward(mut camera, -speed, planar) }
+        if x >= 0.25 { camera_move_right(mut camera, speed, planar) }
+    }
+
+    if mode == CAMERA_FREE {
+        if is_key_down(KEY_SPACE) { camera_move_up(mut camera, speed) }
+        if is_key_down(KEY_LEFT_CONTROL) { camera_move_up(mut camera, -speed) }
+    }
+}
+
+/// Update a built-in camera controller using this frame's keyboard, mouse and gamepad state.
+pub fn update_camera(mut camera: Camera3D, mode: i32) needs { Backend } {
+    if mode == CAMERA_CUSTOM { return }
+    let dt = get_frame_time()
+    if mode == CAMERA_ORBITAL {
+        let rotation = matrix_rotate(get_camera_up(camera), 0.5 * dt)
+        let delta = vector3_subtract(camera.position, camera.target)
+        camera.position = vector3_add(camera.target, vector3_transform(delta, rotation))
+    } else {
+        camera_controls(mut camera, mode, dt)
+    }
+    if mode == CAMERA_THIRD_PERSON || mode == CAMERA_ORBITAL || mode == CAMERA_FREE {
+        camera_move_to_target(mut camera, -get_mouse_wheel_move())
+        if is_key_pressed(KEY_KP_SUBTRACT) { camera_move_to_target(mut camera, 2.0) }
+        if is_key_pressed(KEY_KP_ADD) { camera_move_to_target(mut camera, -2.0) }
+    }
+}

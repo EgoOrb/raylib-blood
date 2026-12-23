@@ -1,0 +1,96 @@
+// Adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+priv fn blit_pixel(mut dst: Image, di: i32, src: Image, si: i32, tint: Color, blend: bool) {
+    let c = get_pixel_color(pixel_at(src, si), src.format)
+    if c.a == 0 { return }
+    if blend { c = color_alpha_blend(get_pixel_color(pixel_at(dst, di), dst.format), c, tint) }
+    write_color(mut dst, di, c)
+}
+
+priv fn blit_rows(mut dst: Image, src: Image, area: Rectangle, target: Rectangle, tint: Color, blend: bool) {
+    let dx = std.f32.max(target.x, 0.0).to_i32_sat()
+    let dy = std.f32.max(target.y, 0.0).to_i32_sat()
+    let sx = (area.x - std.f32.min(target.x, 0.0)).to_i32_sat()
+    let sy = (area.y - std.f32.min(target.y, 0.0)).to_i32_sat()
+    let w = std.f32.min(area.width + std.f32.min(target.x, 0.0), dst.width.to_f32() - std.f32.max(target.x, 0.0))
+    let h = std.f32.min(area.height + std.f32.min(target.y, 0.0), dst.height.to_f32() - std.f32.max(target.y, 0.0))
+    let width = std.num.min(w.to_i32_sat(), std.num.min(src.width - sx, dst.width - dx))
+    let height = std.num.min(h.to_i32_sat(), std.num.min(src.height - sy, dst.height - dy))
+    if width <= 0 || height <= 0 { return }
+    for y in 0..height {
+        let si = (sy + y)*src.width + sx
+        let di = (dy + y)*dst.width + dx
+        if !blend && src.format == dst.format {
+            let bpp = pixel_bytes(src.format)
+            dst.data.copy_from_slice((di*bpp).to_u64(), src.data, (si*bpp).to_u64(), (width*bpp).to_u64())
+        } else {
+            for x in 0..width { blit_pixel(mut dst, di + x, src, si + x, tint, blend) }
+        }
+    }
+}
+
+priv fn blit_rotated(mut dst: Image, src: Image, area: Rectangle, target: Rectangle, origin: Vector2, rotation: f32, tint: Color, blend: bool) {
+    let c = std.f32.cos(rotation*DEG2RAD)
+    let s = std.f32.sin(rotation*DEG2RAD)
+    let box = rotated_bounds(dst, target, origin, c, s)
+    for y in box.top..box.bottom {
+        let dy = y.to_f32() + 0.5 - (target.y + origin.y)
+        for x in box.left..box.right {
+            let dx = x.to_f32() + 0.5 - (target.x + origin.x)
+            let u = dx*c + dy*s + origin.x
+            let v = -dx*s + dy*c + origin.y
+            if u < 0.0 || v < 0.0 || u >= target.width || v >= target.height { continue }
+            let sx = (area.x + u/target.width*area.width).to_i32_sat()
+            let sy = (area.y + v/target.height*area.height).to_i32_sat()
+            if sx < 0 || sy < 0 || sx >= src.width || sy >= src.height { continue }
+            blit_pixel(mut dst, y*dst.width + x, src, sy*src.width + sx, tint, blend)
+        }
+    }
+}
+
+/// Draw a cropped source with an optional scale and a clockwise rotation around origin.
+pub fn image_draw_image_pro(mut dst: Image, src: Image, src_rec: Rectangle, dst_rec: Rectangle, origin: Vector2, rotation: f32, tint: Color) needs { Backend } {
+    if !has_pixels(dst) || !has_pixels(src) { return }
+    let w = dst_rec.width.to_i32_sat()
+    let h = dst_rec.height.to_i32_sat()
+    if w <= 0 || h <= 0 || get_pixel_data_size(w, h, src.format) == 0 { return }
+    let area = clip_image_rect(src, src_rec)
+    if area.width < 1.0 || area.height < 1.0 { return }
+    let target = dst_rec
+    target.x -= origin.x
+    target.y -= origin.y
+    let scale = area.width.to_i32_sat() != w || area.height.to_i32_sat() != h
+    if scale {
+        let resized = image_from_image(src, area)
+        if !has_pixels(resized) { return }
+        image_resize(mut resized, w, h)
+        if resized.width != w || resized.height != h { return }
+        blit(mut dst, resized, image_rect(0, 0, w, h), target, origin, rotation, tint)
+    } else {
+        blit(mut dst, src, area, target, origin, rotation, tint)
+    }
+}
+
+priv fn blit(mut dst: Image, source: Image, area: Rectangle, target: Rectangle, origin: Vector2, rotation: f32, tint: Color) {
+    let blend = !color_is_equal(tint, WHITE) || image_channels(source.format)%2 == 0
+    if rotation == 0.0 { blit_rows(mut dst, source, area, target, tint, blend) }
+    else { blit_rotated(mut dst, source, area, target, origin, rotation, tint, blend) }
+}
+
+pub fn image_draw_image(mut dst: Image, src: Image, pos_x: i32, pos_y: i32, tint: Color) needs { Backend } {
+    let source = image_rect(0, 0, src.width, src.height)
+    let target = image_rect(pos_x, pos_y, src.width, src.height)
+    image_draw_image_pro(mut dst, src, source, target, Vector2 { x: 0.0, y: 0.0 }, 0.0, tint)
+}
+
+pub fn image_draw_image_ex(mut dst: Image, src: Image, position: Vector2, rotation: f32, scale: f32, tint: Color) needs { Backend } {
+    let source = image_rect(0, 0, src.width, src.height)
+    let target = Rectangle { x: position.x, y: position.y, width: source.width*scale, height: source.height*scale }
+    image_draw_image_pro(mut dst, src, source, target, Vector2 { x: 0.0, y: 0.0 }, rotation, tint)
+}
+
+pub fn image_draw_image_rec(mut dst: Image, src: Image, src_rec: Rectangle, position: Vector2, tint: Color) needs { Backend } {
+    let target = Rectangle { x: position.x, y: position.y, width: src_rec.width, height: src_rec.height }
+    image_draw_image_pro(mut dst, src, src_rec, target, Vector2 { x: 0.0, y: 0.0 }, 0.0, tint)
+}

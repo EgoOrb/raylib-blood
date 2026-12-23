@@ -1,0 +1,120 @@
+// Adapted from raylib's rmodels.c. See LICENSE for the original notice.
+namespace raylib
+
+pub fn check_collision_spheres(center1: Vector3, radius1: f32, center2: Vector3, radius2: f32) -> bool {
+    let radius = radius1 + radius2
+    vector3_distance_sqr(center1, center2) <= radius*radius
+}
+
+pub fn check_collision_boxes(a: BoundingBox, b: BoundingBox) -> bool {
+    a.max.x >= b.min.x && a.min.x <= b.max.x &&
+        a.max.y >= b.min.y && a.min.y <= b.max.y &&
+        a.max.z >= b.min.z && a.min.z <= b.max.z
+}
+
+pub fn check_collision_box_sphere(box: BoundingBox, center: Vector3, radius: f32) -> bool {
+    let closest = vector3_clamp(center, box.min, box.max)
+    vector3_distance_sqr(center, closest) <= radius*radius
+}
+
+priv fn ray_miss() -> RayCollision {
+    RayCollision { hit: false, distance: 0.0, point: vector3_zero(), normal: vector3_zero() }
+}
+
+pub fn get_ray_collision_sphere(ray: Ray, center: Vector3, radius: f32) -> RayCollision {
+    let offset = vector3_subtract(center, ray.position)
+    let along = vector3_dot_product(offset, ray.direction)
+    let length = vector3_length(offset)
+    let d = radius*radius - (length*length - along*along)
+    if d < 0.0 { return ray_miss() }
+    let inside = length < radius
+    let distance = if inside { along + d.sqrt() } else { along - d.sqrt() }
+    if distance < 0.0 { return ray_miss() }
+    let point = vector3_add(ray.position, vector3_scale(ray.direction, distance))
+    let normal = vector3_normalize(vector3_subtract(point, center))
+    if inside { normal = vector3_negate(normal) }
+    RayCollision { hit: true, distance, point, normal }
+}
+
+/// Intersect the x, y and z slabs. For a ray starting inside, return the exit
+/// point with its normal flipped to face the ray origin.
+pub fn get_ray_collision_box(ray: Ray, box: BoundingBox) -> RayCollision {
+    let p = ray.position
+    let inside = p.x > box.min.x && p.x < box.max.x &&
+        p.y > box.min.y && p.y < box.max.y && p.z > box.min.z && p.z < box.max.z
+    let direction = if inside { vector3_negate(ray.direction) } else { ray.direction }
+    let inverse = vector3_invert(direction)
+    let a = vector3_multiply(vector3_subtract(box.min, p), inverse)
+    let b = vector3_multiply(vector3_subtract(box.max, p), inverse)
+    let near = vector3_min(a, b)
+    let far = vector3_max(a, b)
+    let enter = near.x.max(near.y).max(near.z)
+    let exit = far.x.min(far.y).min(far.z)
+    let hit = exit >= 0.0 && enter <= exit
+    if !enter.is_finite() { return ray_miss() }
+    let point = vector3_add(p, vector3_scale(direction, enter))
+    let center = vector3_lerp(box.min, box.max, 0.5)
+    // Scale to a unit cube with a small bias for rounding at a face.
+    let scaled = vector3_scale(vector3_subtract(point, center), 2.01)
+    let unit = vector3_divide(scaled, vector3_subtract(box.max, box.min))
+    let normal = vector3_normalize(Vector3 { x: unit.x.trunc(), y: unit.y.trunc(), z: unit.z.trunc() })
+    if inside { normal = vector3_negate(normal) }
+    RayCollision { hit, distance: if inside { -enter } else { enter }, point, normal }
+}
+
+/// Two-sided Möller–Trumbore test. The winding order determines the normal.
+pub fn get_ray_collision_triangle(ray: Ray, p1: Vector3, p2: Vector3, p3: Vector3) -> RayCollision {
+    let epsilon: f32 = 0.000001
+    let edge1 = vector3_subtract(p2, p1)
+    let edge2 = vector3_subtract(p3, p1)
+    let p = vector3_cross_product(ray.direction, edge2)
+    let det = vector3_dot_product(edge1, p)
+    if det.abs() < epsilon { return ray_miss() }
+    let inv = 1.0/det
+    let offset = vector3_subtract(ray.position, p1)
+    let u = vector3_dot_product(offset, p)*inv
+    if u < 0.0 || u > 1.0 { return ray_miss() }
+    let q = vector3_cross_product(offset, edge1)
+    let v = vector3_dot_product(ray.direction, q)*inv
+    if v < 0.0 || u + v > 1.0 { return ray_miss() }
+    let distance = vector3_dot_product(edge2, q)*inv
+    if distance <= epsilon { return ray_miss() }
+    let normal = vector3_normalize(vector3_cross_product(edge1, edge2))
+    let point = vector3_add(ray.position, vector3_scale(ray.direction, distance))
+    RayCollision { hit: true, distance, point, normal }
+}
+
+pub fn get_ray_collision_quad(ray: Ray, p1: Vector3, p2: Vector3, p3: Vector3, p4: Vector3) -> RayCollision {
+    let first = get_ray_collision_triangle(ray, p1, p2, p4)
+    if first.hit { first } else { get_ray_collision_triangle(ray, p2, p3, p4) }
+}
+
+priv fn ray_mesh_vertex(mesh: Mesh, index: u64) -> Option<Vector3> {
+    let i = if mesh.data.indices.is_empty() { index } else { mesh.data.indices[index].to_u64() }
+    if i >= mesh.vertex_count.to_u64() { return .None }
+    .Some(mesh_vec3(mesh.data.vertices, i))
+}
+
+/// Test the ray in model space against CPU vertices, indexed or unindexed.
+pub fn get_ray_collision_mesh(ray: Ray, mesh: Mesh, transform: Matrix) -> RayCollision {
+    if mesh.data.vertices.is_empty() || mesh.vertex_count <= 0 || mesh.triangle_count <= 0 { return ray_miss() }
+    let inverse = matrix_invert(transform)
+    let local = Ray {
+        position: vector3_transform(ray.position, inverse)
+        direction: vector3_rotate_by_quaternion(ray.direction, quaternion_from_matrix(inverse))
+    }
+    let best = ray_miss()
+    for triangle in 0..mesh.triangle_count.to_u64() {
+        let i = 3*triangle
+        let .Some(a) = ray_mesh_vertex(mesh, i) else { continue }
+        let .Some(b) = ray_mesh_vertex(mesh, i + 1) else { continue }
+        let .Some(c) = ray_mesh_vertex(mesh, i + 2) else { continue }
+        let candidate = get_ray_collision_triangle(local, a, b, c)
+        if candidate.hit && (!best.hit || candidate.distance < best.distance) { best = candidate }
+    }
+    if best.hit {
+        best.point = vector3_transform(best.point, transform)
+        best.normal = vector3_rotate_by_quaternion(best.normal, quaternion_from_matrix(transform))
+    }
+    best
+}

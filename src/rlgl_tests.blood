@@ -1,0 +1,100 @@
+namespace raylib
+
+test "rlgl restores projection and nested model transforms independently" {
+    provide { Backend } {
+        rl_matrix_mode(RL_PROJECTION)
+        rl_load_identity()
+        rl_ortho(-4.0, 4.0, -2.0, 2.0, 0.1, 50.0)
+        rl_push_matrix()
+        rl_load_identity()
+        rl_frustum(-1.0, 1.0, -1.0, 1.0, 0.5, 5.0)
+        assert rl_get_matrix_projection().m11 == -1.0
+        rl_pop_matrix()
+        assert rl_get_matrix_projection().m0 == 0.25
+        rl_matrix_mode(RL_MODELVIEW)
+        rl_load_identity()
+        rl_translatef(7.0, 2.0, -5.0)
+        rl_push_matrix()
+        rl_load_identity()
+        rl_mult_matrixf(matrix_to_float(matrix_translate(3.0, 4.0, 0.0)))
+        rl_push_matrix()
+        rl_rotatef(90.0, 0.0, 0.0, 2.0)
+        rl_scalef(2.0, 1.0, 1.0)
+        let point = vector3_transform(Vector3 { x: 1.0, y: 0.0, z: 0.0 }, rl_get_matrix_transform())
+        assert float_equals(point.x, 3.0) && float_equals(point.y, 6.0)
+        rl_pop_matrix()
+        assert rl_get_matrix_transform().m12 == 3.0
+        rl_pop_matrix()
+        assert !Backend.gl_stack().transformed && rl_get_matrix_modelview().m12 == 7.0
+        rl_pop_matrix()
+        assert Backend.gl_stack().depth == 0
+    }
+}
+
+test "rlgl pads line and triangle batches for the quad index buffer" {
+    assert gl_draw_padding(RL_LINES, 2) == 2 && gl_draw_padding(RL_LINES, 8) == 0
+    assert gl_draw_padding(RL_TRIANGLES, 3) == 1
+    assert gl_draw_padding(RL_TRIANGLES, 9) == 3
+    assert gl_draw_padding(RL_TRIANGLES, 12) == 4
+    for mode in [RL_LINES, RL_TRIANGLES, RL_QUADS] {
+        for i in 1..100 {
+            let count = i.to_i32()*gl_primitive_size(mode)
+            assert (count + gl_draw_padding(mode, count))%4 == 0
+        }
+    }
+}
+
+test "rlgl formats distinguish packed, floating point and compressed storage" {
+    provide { Backend } {
+        let caps = Backend.gl_texture_caps()
+        caps.dxt = false
+        assert gl_pixel_layout(RL_PIXELFORMAT_COMPRESSED_DXT5_RGBA, caps).internal == 0
+        caps.dxt = true
+        assert gl_pixel_layout(RL_PIXELFORMAT_COMPRESSED_DXT5_RGBA, caps).internal == 0x83f3
+        caps.fp16 = true
+        assert gl_pixel_layout(RL_PIXELFORMAT_UNCOMPRESSED_R16G16B16, caps).kind == GL_HALF_FLOAT
+        let internal: u32 = 0
+        let layout: u32 = 0
+        let kind: u32 = 0
+        rl_get_gl_texture_formats(RL_PIXELFORMAT_UNCOMPRESSED_R5G6B5, mut internal, mut layout, mut kind)
+        assert internal == 0x8d62 && layout == GL_RGB && kind == 0x8363
+        assert rl_get_pixel_format_name(20) == "ETC2_RGBA" && rl_get_pixel_format_name(25) == "UNKNOWN"
+        assert rl_get_pixel_data_size(5, 7, RL_PIXELFORMAT_COMPRESSED_DXT1_RGB) == 32
+        assert gl_mip_count(8, 8) == 4 && gl_mip_count(7, 3) == 3
+        assert gl_power_of_two(8) && !gl_power_of_two(7) && !gl_power_of_two(0)
+    }
+}
+
+priv fn gl_cube_point(data: [f32], i: u64) -> Vector3 {
+    Vector3 { x: data[i], y: data[i + 1], z: data[i + 2] }
+}
+
+test "rlgl cube triangles follow outward normals and use all six faces" {
+    let v = gl_cube_vertices()
+    let sum = vector3_zero()
+    for triangle in 0..12 {
+        let start = triangle*24
+        let a = gl_cube_point(v, start)
+        let b = gl_cube_point(v, start + 8)
+        let c = gl_cube_point(v, start + 16)
+        let n = gl_cube_point(v, start + 3)
+        let cross = vector3_cross_product(vector3_subtract(b, a), vector3_subtract(c, a))
+        assert vector3_dot_product(n, cross) == 4.0
+        assert vector3_dot_product(n, a) == 1.0
+        sum = vector3_add(sum, n)
+    }
+    assert vector3_length(sum) == 0.0
+}
+
+test "stereo indices and absent graphics context are checked" {
+    provide { Backend } {
+        assert rl_get_matrix_projection_stereo(-1).m0 == 1.0
+        assert rl_get_matrix_view_offset_stereo(2).m15 == 1.0
+        rlgl_close()
+        rl_draw_render_batch_active()
+        let batch = rl_load_render_batch(1, 0)
+        rl_set_render_batch_active(batch)
+        rl_unload_render_batch(move batch)
+        assert rl_read_screen_pixels(2147483647, 2).is_empty()
+    }
+}

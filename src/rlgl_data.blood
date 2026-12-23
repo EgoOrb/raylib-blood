@@ -1,0 +1,55 @@
+namespace raylib
+
+pub fn rl_get_error() -> u32 needs { Backend } { Backend.gl_error() }
+
+/// Use the resolver for the current desktop context.
+pub fn rl_load_extensions() needs { Backend } { Backend.gl_extensions() }
+
+/// The address is an opaque platform identifier. Blood never calls it indirectly.
+pub fn rl_get_proc_address(proc_name: str) -> u64 needs { Backend } {
+    provide { std.mem.Arena } {
+        if Backend.gl_proc(as_cstr(proc_name)) is .Some(p) { return p.raw() }
+        0
+    }
+}
+
+// This legacy client-state operation is inert in the desktop GL 3.3/4.3 backend.
+pub fn rl_enable_state_pointer(vertex_attrib_type: i32, buffer: [u8]) needs { Backend } {
+    Backend.gl_state_pointer(vertex_attrib_type, buffer)
+}
+
+pub fn rl_read_screen_pixels(width: i32, height: i32) -> Vec<u8> needs { Backend } {
+    let n = get_pixel_data_size(width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if n <= 0 || !Backend.gl_texture_caps().ready { return [] }
+    let .Some(data) = Backend.gl_screen(width, height) else { return [] }
+    take_native_bytes(data, n)
+}
+
+pub fn rl_copy_framebuffer(x: i32, y: i32, width: i32, height: i32, format: i32, pixels: [u8]) needs { Backend } {
+    let n = get_pixel_data_size(width, height, format)
+    if n <= 0 || pixels.len() < n.to_u64() { return }
+    Backend.gl_copy_framebuffer(x, y, width, height, format, pixels)
+}
+
+/// One 32-bit word per component. Use std.f32.to_bits for floating-point uniforms.
+pub fn rl_set_uniform(loc_index: i32, value: [u32], uniform_type: i32, count: i32) needs { Backend } {
+    if uniform_type < 0 || uniform_type > RL_SHADER_UNIFORM_SAMPLER2D || count <= 0 { return }
+    let components = (uniform_type%4 + 1).to_u64()
+    if count.to_u64()*components > value.len() { return }
+    Backend.gl_uniform_words(loc_index, value, uniform_type, count)
+}
+
+pub fn rl_set_vertex_attribute_default(loc_index: i32, value: [f32], attrib_type: i32, count: i32) needs { Backend } {
+    if attrib_type < 0 || attrib_type > RL_SHADER_ATTRIB_VEC4 || count != attrib_type + 1 { return }
+    if count.to_u64() > value.len() { return }
+    Backend.gl_attrib_values(loc_index, value, attrib_type, count)
+}
+
+/// Pass an empty slice to use the current GPU element buffer.
+pub fn rl_draw_vertex_array_elements(offset: i32, count: i32, buffer: [u16]) needs { Backend } {
+    Backend.gl_indexed(offset, count, buffer, 1)
+}
+
+pub fn rl_draw_vertex_array_elements_instanced(offset: i32, count: i32, buffer: [u16], instances: i32) needs { Backend } {
+    Backend.gl_indexed(offset, count, buffer, instances)
+}

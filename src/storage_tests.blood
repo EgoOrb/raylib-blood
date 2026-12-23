@@ -1,0 +1,51 @@
+namespace raylib
+
+test "binary and text I/O preserve byte counts, empty text and generated C declarations" {
+    provide { std.sys.Host, Backend } {
+        let dir = std.r#test.TempDir.with_prefix("raylib-storage-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("bytes.dat")?
+        let header = dir.join("sample-data.h")?
+        assert load_file_data(path).is_empty()
+        assert save_file_data(path, [0, 5, 255])
+        assert get_file_length(path) == 3 && get_file_mod_time(path) > 0
+        let p = load_file_data(path)
+        defer unload_file_data(move p)
+        assert p.len() == 3 && p[0] == 0 && p[2] == 255
+        assert save_file_text(path, "") && (read_text(path) ?? "missing") == ""
+        assert export_data_as_code([0, 5, 255], header)
+        let text = read_text(header) ?? ""
+        assert text.contains("#define SAMPLE_DATA_DATA_SIZE     3")
+        assert text.contains("SAMPLE_DATA_DATA[SAMPLE_DATA_DATA_SIZE]")
+        assert text.contains("0x00, 0x05, 0xff")
+        assert !export_data_as_code([], header)
+        assert export_identifier(get_file_name_without_ext("8-bit.h")) == "_8_BIT"
+    }
+}
+
+test "directory traversal counts the same filtered paths it returns" {
+    provide { std.sys.Host, Backend } {
+        let dir = std.r#test.TempDir.with_prefix("raylib-scan-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let nested = dir.join("one/two")?
+        assert make_directory(nested) == 0 && make_directory(nested) == 0
+        assert is_path_directory(nested) && directory_exists(nested)
+        let first = dir.join("top.txt")?
+        let last = dir.join("one/two/last.TXT")?
+        assert save_file_text(first, "one") && save_file_text(last, "two")
+        assert save_file_text(dir.join("one/data.bin")?, "binary")
+        let top = load_directory_files(dir.path())
+        defer unload_directory_files(move top)
+        assert top.len() == 2 && get_directory_file_count(dir.path()) == 2
+        let texts = load_directory_files_ex(dir.path(), ".txt", true)
+        defer unload_directory_files(move texts)
+        assert texts.count == 2 && get_directory_file_count_ex(dir.path(), ".txt", true) == 2
+        assert get_directory_file_count_ex(dir.path(), "FILES*", true) == 3
+        assert get_directory_file_count_ex(dir.path(), "DIRS*", true) == 2
+        assert get_directory_file_count_ex(dir.path(), "DIRS*;.txt", true) == 4
+        assert get_directory_file_count_ex(dir.path(), "*.*", true) == 5
+        let dest = dir.join("renamed")?
+        assert file_rename(first, dest) == 0 && is_path_file(dest)
+        assert !is_path_file(first) && file_remove(dest) == 0
+    }
+}

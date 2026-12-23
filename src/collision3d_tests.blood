@@ -1,0 +1,71 @@
+namespace raylib
+
+priv fn collision_test_point(x: f32, y: f32, z: f32) -> Vector3 { Vector3 { x, y, z } }
+
+test "bounding volumes include touching faces and isolate corners" {
+    let a = BoundingBox { min: vector3_zero(), max: collision_test_point(2.0, 2.0, 2.0) }
+    let b = BoundingBox { min: collision_test_point(2.0, 2.0, 2.0), max: collision_test_point(4.0, 4.0, 4.0) }
+    assert check_collision_boxes(a, b)
+    assert !check_collision_boxes(a, BoundingBox { min: collision_test_point(2.0, 2.1, 2.0), ..b })
+    let p = collision_test_point(5.0, 6.0, 2.0)
+    assert check_collision_box_sphere(a, p, 5.0)
+    assert !check_collision_box_sphere(a, p, 4.9)
+    assert check_collision_spheres(p, 3.0, a.max, 2.0)
+    assert !check_collision_spheres(p, 3.0, a.max, 1.9)
+}
+
+test "rays from inside and outside return the near visible hit" {
+    let box = BoundingBox { min: collision_test_point(-1.0, -1.0, -1.0), max: vector3_one() }
+    let ray = Ray { position: collision_test_point(0.0, 0.0, 3.0), direction: collision_test_point(0.0, 0.0, -1.0) }
+    let face = get_ray_collision_box(ray, box)
+    assert face.hit && face.distance == 2.0 && face.point.z == 1.0 && face.normal.z == 1.0
+    let sphere = get_ray_collision_sphere(ray, vector3_zero(), 1.0)
+    assert sphere.hit && sphere.distance == 2.0 && sphere.point.z == 1.0 && sphere.normal.z == 1.0
+    let inside = Ray { position: vector3_zero(), ..ray }
+    let exit = get_ray_collision_box(inside, box)
+    assert exit.hit && exit.distance == 1.0 && exit.point.z == -1.0 && exit.normal.z == 1.0
+    let other = get_ray_collision_sphere(inside, vector3_zero(), 1.0)
+    assert other.hit && other.distance == 1.0 && other.point.z == -1.0 && other.normal.z == 1.0
+    let away = Ray { direction: vector3_negate(ray.direction), ..ray }
+    assert !get_ray_collision_box(away, box).hit
+    assert !get_ray_collision_sphere(away, vector3_zero(), 1.0).hit
+    let parallel = Ray { position: collision_test_point(2.0, 0.0, 3.0), ..ray }
+    assert !get_ray_collision_box(parallel, box).hit
+}
+
+test "triangle hits are two-sided and quads test both halves" {
+    let p = collision_test_point(0.75, 0.75, 2.0)
+    let ray = Ray { position: p, direction: collision_test_point(0.0, 0.0, -1.0) }
+    let a = vector3_zero()
+    let b = collision_test_point(1.0, 0.0, 0.0)
+    let c = collision_test_point(1.0, 1.0, 0.0)
+    let d = collision_test_point(0.0, 1.0, 0.0)
+    assert !get_ray_collision_triangle(ray, a, b, d).hit
+    let hit = get_ray_collision_quad(ray, a, b, c, d)
+    assert hit.hit && hit.distance == 2.0 && hit.normal.z == 1.0
+    let reverse = get_ray_collision_triangle(ray, d, c, b)
+    assert reverse.hit && reverse.normal.z == -1.0 && reverse.point.x == p.x
+    assert !get_ray_collision_triangle(ray, c, c, c).hit
+}
+
+test "mesh picks the closest triangle, including indexed and translated geometry" {
+    provide { Backend } {
+        let coords: Vec<f32> = [
+            0.0, 0.0, -2.0, 1.0, 0.0, -2.0, 0.0, 1.0, -2.0,
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
+        ]
+        let mesh = mesh_from_data(MeshData { vertices: coords.clone() })
+        defer unload_mesh(move mesh)
+        let ray = Ray { position: collision_test_point(3.25, 0.25, 5.0), direction: collision_test_point(0.0, 0.0, -1.0) }
+        let transform = matrix_translate(3.0, 0.0, 1.0)
+        let near = get_ray_collision_mesh(ray, mesh, transform)
+        assert near.hit && near.distance == 4.0 && near.point.z == 1.0
+        let indexed = mesh_from_data(MeshData { vertices: coords.clone(), indices: [0, 1, 2] })
+        defer unload_mesh(move indexed)
+        let far = get_ray_collision_mesh(ray, indexed, transform)
+        assert far.hit && far.distance == 6.0 && far.point.z == -1.0
+        let invalid = mesh_from_data(MeshData { vertices: coords, indices: [0, 1, 6] })
+        defer unload_mesh(move invalid)
+        assert mesh_vertex_count(invalid) == 0 && !get_ray_collision_mesh(ray, invalid, transform).hit
+    }
+}

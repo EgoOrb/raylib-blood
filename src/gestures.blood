@@ -1,0 +1,187 @@
+// Ported from rgestures.h. The desktop input and automation queues share this
+// layout. GestureState.update can also be stepped with a deterministic clock.
+namespace raylib
+
+@repr(C) @derive(Copy)
+pub struct TouchState {
+    pub first_id: i32
+    pub count: i32
+    pub event_time: f64
+    pub up: Vector2
+    pub down_a: Vector2
+    pub down_b: Vector2
+    pub drag_from: Vector2
+    pub a: Vector2
+    pub b: Vector2
+    pub previous_a: Vector2
+    pub previous_b: Vector2
+    pub taps: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct HoldState {
+    pub reset: bool
+    pub duration: f64
+}
+
+@repr(C) @derive(Copy)
+pub struct DragState {
+    pub vector: Vector2
+    pub angle: f32
+    pub distance: f32
+    pub intensity: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct PinchState {
+    pub vector: Vector2
+    pub angle: f32
+    pub distance: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct GestureState {
+    pub current: u32
+    pub enabled: u32
+    pub input: GestureEvent
+    pub touch: TouchState
+    pub hold: HoldState
+    pub drag: DragState
+    pub swipe_start: f64
+    pub pinch: PinchState
+}
+
+priv fn touch_down(state: i32) -> bool { state == TOUCH_ACTION_DOWN || state == TOUCH_ACTION_MOVE }
+
+priv fn touch_count(event: GestureEvent) -> i32 {
+    if !touch_down(event.touch_state[0]) { return 0 }
+    let count: i32 = 1
+    for i in 1..std.num.min(event.point_count, 8) {
+        if touch_down(event.touch_state[i.to_u64()]) { count += 1 }
+    }
+    count
+}
+
+priv fn gesture_angle(delta: Vector2) -> f32 {
+    let a = std.f32.atan2(delta.y, delta.x)*RAD2DEG
+    360.0 - (if a < 0.0 { a + 360.0 } else { a })
+}
+
+priv fn swipe(angle: f32) -> u32 {
+    if angle < 30.0 || angle > 330.0 { return GESTURE_SWIPE_RIGHT }
+    if angle <= 150.0 { return GESTURE_SWIPE_UP }
+    if angle < 210.0 { return GESTURE_SWIPE_LEFT }
+    GESTURE_SWIPE_DOWN
+}
+
+priv fn pinching(current: u32) -> bool { current == GESTURE_PINCH_IN || current == GESTURE_PINCH_OUT }
+
+priv fn track_pinch(mut state: GestureState, previous: i32) {
+    let a = state.touch.a
+    let b = state.input.position[1]
+    state.touch.b = b
+    if previous < 2 {
+        state.touch.down_b = b
+        state.touch.previous_a = a
+        state.touch.previous_b = b
+    }
+    let a0 = state.touch.previous_a
+    let b0 = state.touch.previous_b
+    state.pinch.vector = vector2_subtract(b, a)
+    state.pinch.angle = gesture_angle(state.pinch.vector)
+    state.pinch.distance = vector2_distance(a, b)
+    if vector2_distance(a0, a) >= 0.005 || vector2_distance(b0, b) >= 0.005 {
+        state.current = if vector2_distance(a0, b0) > state.pinch.distance { GESTURE_PINCH_IN } else { GESTURE_PINCH_OUT }
+    }
+}
+
+priv fn release_touch(mut state: GestureState, time: f64) {
+    state.touch.up = state.input.position[0]
+    let delta = vector2_subtract(state.touch.up, state.touch.down_a)
+    state.drag.distance = vector2_length(delta)
+    state.drag.intensity = state.drag.distance/(time - state.swipe_start).to_f32()
+    if state.current == GESTURE_DRAG || state.current == GESTURE_HOLD || pinching(state.current) {
+        state.touch.taps = 0
+        state.current = GESTURE_NONE
+    } else if state.drag.distance >= 0.015 {
+        state.touch.taps = 0
+        state.current = GESTURE_NONE
+        if state.drag.intensity > 0.2 {
+            state.drag.angle = gesture_angle(delta)
+            state.current = swipe(state.drag.angle)
+        }
+    } else if state.touch.taps >= 2 {
+        state.touch.taps = 0
+        state.current = GESTURE_DOUBLETAP
+    } else { state.current = GESTURE_TAP }
+    state.touch.drag_from = vector2_zero()
+    state.pinch = PinchState { distance: 0.0, angle: 0.0, vector: vector2_zero() }
+}
+
+pub fn GestureState.update(mut state: GestureState, time: f64) {
+    if state.current != GESTURE_HOLD && state.current != GESTURE_DRAG && !pinching(state.current) {
+        state.current = GESTURE_NONE
+    }
+    let previous = state.touch.count
+    let count = touch_count(state.input)
+    state.touch.count = count
+    if count == 0 {
+        if previous > 0 { release_touch(mut state, time) }
+        return
+    }
+    let a = state.input.position[0]
+    if previous == 0 {
+        let close = state.touch.taps >= 1 && time - state.touch.event_time < 0.3 &&
+            vector2_distance(state.touch.down_a, a) < 0.03
+        state.touch.taps = if close { 2 } else { 1 }
+        state.touch.down_a = a
+        state.touch.drag_from = a
+        state.touch.event_time = time
+        state.swipe_start = time
+        state.hold.duration = 0.0
+    }
+    state.touch.a = a
+    state.drag.vector = vector2_subtract(a, state.touch.drag_from)
+    state.drag.distance = vector2_length(state.drag.vector)
+    state.drag.angle = gesture_angle(state.drag.vector)
+    let duration = time - state.touch.event_time
+    if count >= 2 {
+        track_pinch(mut state, previous)
+    } else if state.current != GESTURE_DRAG && !pinching(state.current) {
+        if state.drag.distance >= 0.005 && duration > 0.3 { state.current = GESTURE_DRAG }
+        else if duration > 0.6 { state.current = GESTURE_HOLD }
+    }
+    if state.current == GESTURE_HOLD { state.hold.duration = duration }
+}
+
+pub fn update_gestures() needs { Backend } {
+    let state = Backend.gestures()
+    state.update(get_time())
+    Backend.store_gestures(move state)
+}
+
+pub fn set_gestures_enabled(flags: u32) needs { Backend } {
+    let state = Backend.gestures()
+    state.enabled = flags
+    Backend.store_gestures(move state)
+}
+
+pub fn is_gesture_detected(gesture: u32) -> bool needs { Backend } {
+    let s = Backend.gestures()
+    (s.current & s.enabled) == gesture
+}
+
+pub fn get_gesture_detected() -> i32 needs { Backend } {
+    let s = Backend.gestures()
+    (s.current & s.enabled).to_i32()
+}
+
+pub fn get_gesture_hold_duration() -> f32 needs { Backend } {
+    let s = Backend.gestures()
+    if s.current == GESTURE_HOLD { s.hold.duration.to_f32() } else { 0.0 }
+}
+
+pub fn get_gesture_drag_vector() -> Vector2 needs { Backend } { Backend.gestures().drag.vector }
+pub fn get_gesture_drag_angle() -> f32 needs { Backend } { Backend.gestures().drag.angle }
+pub fn get_gesture_pinch_vector() -> Vector2 needs { Backend } { Backend.gestures().pinch.vector }
+pub fn get_gesture_pinch_angle() -> f32 needs { Backend } { Backend.gestures().pinch.angle }

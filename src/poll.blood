@@ -1,0 +1,149 @@
+// Ported from platforms/rcore_desktop_glfw.c.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct GlfwGamepad {
+    buttons: [u8; 15]
+    axes: [f32; 6]
+}
+
+@repr(C) @derive(Copy)
+priv struct PadStatus {
+    ready: bool
+    axes: i32
+}
+
+pub fn is_gamepad_available(gamepad: i32) -> bool needs { Backend } { Backend.pad_status(gamepad).ready }
+pub fn get_gamepad_axis_count(gamepad: i32) -> i32 needs { Backend } { Backend.pad_status(gamepad).axes }
+pub fn get_gamepad_button_pressed() -> i32 needs { Backend } { Backend.input().pads.last_button }
+
+priv fn pad_change(mut pads: PadInput, id: u64, button: i32, held: bool) {
+    pads.buttons[id*32 + button.to_u64()] = if held { 1 } else { 0 }
+    if held { pads.last_button = button }
+}
+
+priv fn map_pad(mut pads: PadInput, id: u64, state: GlfwGamepad) {
+    // GLFW orders its button array A, B, X, Y, shoulders, menu, sticks, D-pad.
+    let buttons: [i32; 15] = [
+        GAMEPAD_BUTTON_RIGHT_FACE_DOWN, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT
+        GAMEPAD_BUTTON_RIGHT_FACE_LEFT, GAMEPAD_BUTTON_RIGHT_FACE_UP
+        GAMEPAD_BUTTON_LEFT_TRIGGER_1, GAMEPAD_BUTTON_RIGHT_TRIGGER_1
+        GAMEPAD_BUTTON_MIDDLE_LEFT, GAMEPAD_BUTTON_MIDDLE_RIGHT, GAMEPAD_BUTTON_MIDDLE
+        GAMEPAD_BUTTON_LEFT_THUMB, GAMEPAD_BUTTON_RIGHT_THUMB
+        GAMEPAD_BUTTON_LEFT_FACE_UP, GAMEPAD_BUTTON_LEFT_FACE_RIGHT
+        GAMEPAD_BUTTON_LEFT_FACE_DOWN, GAMEPAD_BUTTON_LEFT_FACE_LEFT
+    ]
+    for i in 0..32 { pads.previous[id*32 + i] = pads.buttons[id*32 + i] }
+    for i in 0..15 { pad_change(mut pads, id, buttons[i], state.buttons[i] == 1) }
+    for i in 0..6 { pads.axes[id*8 + i] = state.axes[i] }
+    pad_change(mut pads, id, GAMEPAD_BUTTON_LEFT_TRIGGER_2, state.axes[4] > 0.1)
+    pad_change(mut pads, id, GAMEPAD_BUTTON_RIGHT_TRIGGER_2, state.axes[5] > 0.1)
+    pads.axis_count[id] = 6
+}
+
+priv fn reset_inputs(mut state: InputState) {
+    state.keyboard.presses.count = 0
+    state.keyboard.chars.count = 0
+    state.keyboard.previous = state.keyboard.keys
+    state.keyboard.repeat = [0; 512]
+    state.mouse.previous = state.mouse.buttons
+    state.mouse.previous_wheel = state.mouse.wheel
+    state.mouse.wheel = vector2_zero()
+    state.mouse.previous_position = state.mouse.position
+    state.touch.previous = state.touch.touches
+    state.touch.previous_positions = state.touch.positions
+    for i in 0..8 { state.touch.positions[i] = vector2_zero() }
+    state.touch.positions[0] = vector2_multiply(vector2_add(state.mouse.position, state.mouse.offset), state.mouse.scale)
+    state.touch.previous_positions[0] = state.mouse.position
+    state.pads.last_button = GAMEPAD_BUTTON_UNKNOWN
+}
+
+/// Publish the next frame's state before dispatching GLFW callbacks. They
+/// append key/character input and update the very same platform buffers.
+pub fn poll_input_events() needs { Backend } {
+    let .Some(w) = Backend.window() else { return }
+    let input = Backend.input()
+    reset_inputs(mut input)
+    for i in 0..4 {
+        input.pads.ready[i] = Backend.glfw_present(i.to_i32()) == 1
+        if input.pads.ready[i] {
+            let state = GlfwGamepad { buttons: [0; 15], axes: [0.0; 6] }
+            if Backend.glfw_gamepad(i.to_i32(), mut state) == 0 {
+                state.axes[4] = -1.0
+                state.axes[5] = -1.0
+            }
+            map_pad(mut input.pads, i, state)
+        }
+    }
+    Backend.store_input(move input)
+    if Backend.begin_poll() || (is_window_minimized() && !is_window_state(FLAG_WINDOW_ALWAYS_RUN)) {
+        Backend.glfw_wait()
+        let clock = Backend.clock()
+        clock.previous = get_time()
+        Backend.set_clock(move clock, 0.0)
+    } else { Backend.glfw_poll() }
+    Backend.store_close(Backend.glfw_close_requested(w) != 0)
+    Backend.glfw_set_close(w, 0)
+}
+
+pub fn set_exit_key(key: i32) needs { Backend } {
+    let state = Backend.input()
+    state.keyboard.exit_key = key
+    Backend.store_input(move state)
+}
+
+pub fn get_key_name(key: i32) -> str needs { Backend } {
+    from_cstr(Backend.glfw_key_name(key, Backend.glfw_scancode(key)))
+}
+
+pub fn set_mouse_offset(offset_x: i32, offset_y: i32) needs { Backend } {
+    let state = Backend.input()
+    state.mouse.offset = Vector2 { x: offset_x.to_f32(), y: offset_y.to_f32() }
+    Backend.store_input(move state)
+}
+
+pub fn set_mouse_scale(scale_x: f32, scale_y: f32) needs { Backend } {
+    let state = Backend.input()
+    state.mouse.scale = Vector2 { x: scale_x, y: scale_y }
+    Backend.store_input(move state)
+}
+
+pub fn set_mouse_position(x: i32, y: i32) needs { Backend } {
+    let .Some(w) = Backend.window() else { return }
+    let state = Backend.input()
+    let scale = state.mouse.scale
+    if scale.x == 0.0 || scale.y == 0.0 { return }
+    let px = std.f32.round(x.to_f32()/scale.x)
+    let py = std.f32.round(y.to_f32()/scale.y)
+    state.mouse.position = Vector2 { x: px, y: py }
+    Backend.store_input(move state)
+    Backend.glfw_cursor_pos(w, px.to_f64(), py.to_f64())
+}
+
+priv const GLFW_CURSOR: i32 = 0x33001
+priv const GLFW_RAW_MOUSE_MOTION: i32 = 0x33005
+priv const GLFW_CURSOR_NORMAL: i32 = 0x34001
+priv const GLFW_CURSOR_HIDDEN: i32 = 0x34002
+priv const GLFW_CURSOR_DISABLED: i32 = 0x34003
+
+priv fn cursor_mode(mode: i32, recenter: bool) needs { Backend } {
+    let .Some(w) = Backend.window() else { return }
+    let lock = mode == GLFW_CURSOR_DISABLED
+    if lock { set_mouse_position(get_screen_width()/2, get_screen_height()/2) }
+    Backend.glfw_input_mode(w, GLFW_CURSOR, mode)
+    if recenter {
+        if !lock { set_mouse_position(get_screen_width()/2, get_screen_height()/2) }
+        if Backend.glfw_raw_mouse() != 0 { Backend.glfw_input_mode(w, GLFW_RAW_MOUSE_MOTION, if lock { 1 } else { 0 }) }
+    }
+    let state = Backend.input()
+    state.mouse.hidden = mode != GLFW_CURSOR_NORMAL
+    if recenter { state.mouse.locked = lock }
+    Backend.store_input(move state)
+}
+
+pub fn is_cursor_hidden() -> bool needs { Backend } { Backend.desktop_status().hidden }
+pub fn is_cursor_on_screen() -> bool needs { Backend } { Backend.desktop_status().inside }
+pub fn hide_cursor() needs { Backend } { cursor_mode(GLFW_CURSOR_HIDDEN, false) }
+pub fn show_cursor() needs { Backend } { cursor_mode(GLFW_CURSOR_NORMAL, false) }
+pub fn enable_cursor() needs { Backend } { cursor_mode(GLFW_CURSOR_NORMAL, true) }
+pub fn disable_cursor() needs { Backend } { cursor_mode(GLFW_CURSOR_DISABLED, true) }

@@ -1,0 +1,227 @@
+// Adapted from raylib's rshapes.c. See LICENSE for the original notice.
+namespace raylib
+
+// A shape batch samples the current rectangle of the shapes texture. Normalize
+// once per batch, including when a custom texture atlas is in use.
+@derive(Copy)
+priv struct ShapeUV { left: f32, top: f32, right: f32, bottom: f32 }
+
+priv fn shape_begin() -> ShapeUV needs { Backend } {
+    let tex = get_shapes_texture()
+    let rec = get_shapes_texture_rectangle()
+    rl_set_texture(tex.id)
+    rl_begin(RL_QUADS)
+    ShapeUV {
+        left: rec.x/tex.width.to_f32()
+        top: rec.y/tex.height.to_f32()
+        right: (rec.x + rec.width)/tex.width.to_f32()
+        bottom: (rec.y + rec.height)/tex.height.to_f32()
+    }
+}
+
+priv fn shape_end() needs { Backend } {
+    rl_end()
+    rl_set_texture(0)
+}
+
+priv fn shape_color(c: Color) needs { Backend } {
+    rl_color4ub(c.r, c.g, c.b, c.a)
+}
+
+priv fn shape_vertex(p: Vector2) needs { Backend } {
+    rl_vertex2f(p.x, p.y)
+}
+
+priv fn shape_point(x: f32, y: f32) -> Vector2 { Vector2 { x, y } }
+
+priv fn shape_ivec(x: i32, y: i32) -> Vector2 { shape_point(x.to_f32(), y.to_f32()) }
+
+priv fn shape_rect(x: f32, y: f32, width: f32, height: f32) -> Rectangle {
+    Rectangle { x, y, width, height }
+}
+
+priv fn shape_irect(x: i32, y: i32, width: i32, height: i32) -> Rectangle {
+    shape_rect(x.to_f32(), y.to_f32(), width.to_f32(), height.to_f32())
+}
+
+priv fn shape_quad(uv: ShapeUV, a: Vector2, b: Vector2, c: Vector2, d: Vector2) needs { Backend } {
+    rl_tex_coord2f(uv.left, uv.top)
+    shape_vertex(a)
+    rl_tex_coord2f(uv.left, uv.bottom)
+    shape_vertex(b)
+    rl_tex_coord2f(uv.right, uv.bottom)
+    shape_vertex(c)
+    rl_tex_coord2f(uv.right, uv.top)
+    shape_vertex(d)
+}
+
+priv fn shape_gradient(a: Vector2, b: Vector2, c: Vector2, d: Vector2,
+                       ca: Color, cb: Color, cc: Color, cd: Color) needs { Backend } {
+    let uv = shape_begin()
+    rl_normal3f(0.0, 0.0, 1.0)
+    shape_color(ca)
+    rl_tex_coord2f(uv.left, uv.top)
+    shape_vertex(a)
+    shape_color(cb)
+    rl_tex_coord2f(uv.left, uv.bottom)
+    shape_vertex(b)
+    shape_color(cc)
+    rl_tex_coord2f(uv.right, uv.bottom)
+    shape_vertex(c)
+    shape_color(cd)
+    rl_tex_coord2f(uv.right, uv.top)
+    shape_vertex(d)
+    shape_end()
+}
+
+pub fn draw_pixel(x: i32, y: i32, color: Color) needs { Backend } {
+    draw_pixel_v(shape_ivec(x, y), color)
+}
+
+pub fn draw_pixel_v(position: Vector2, color: Color) needs { Backend } {
+    draw_rectangle_rec(shape_rect(position.x, position.y, 1.0, 1.0), color)
+}
+
+pub fn draw_line(start_x: i32, start_y: i32, end_x: i32, end_y: i32, color: Color) needs { Backend } {
+    draw_line_v(shape_ivec(start_x, start_y), shape_ivec(end_x, end_y), color)
+}
+
+pub fn draw_line_v(start: Vector2, end: Vector2, color: Color) needs { Backend } {
+    rl_begin(RL_LINES)
+    shape_color(color)
+    shape_vertex(start)
+    shape_vertex(end)
+    rl_end()
+}
+
+pub fn draw_line_strip(points: [Vector2], color: Color) needs { Backend } {
+    if points.len() < 2 { return }
+    rl_begin(RL_LINES)
+    shape_color(color)
+    for i in 1..points.len() {
+        shape_vertex(points[i - 1])
+        shape_vertex(points[i])
+    }
+    rl_end()
+}
+
+priv fn shape_stroke(start: Vector2, end: Vector2, thick: f32, color: Color) needs { Backend } {
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    let length = (dx*dx + dy*dy).sqrt()
+    if length <= 0.0 { return }
+    let scale = thick/(2.0*length)
+    let rx = -scale*dy
+    let ry = scale*dx
+    let strip: [Vector2; 4] = [
+        shape_point(start.x - rx, start.y - ry), shape_point(start.x + rx, start.y + ry),
+        shape_point(end.x - rx, end.y - ry), shape_point(end.x + rx, end.y + ry)
+    ]
+    draw_triangle_strip(strip, color)
+}
+
+pub fn draw_line_ex(start: Vector2, end: Vector2, thick: f32, color: Color) needs { Backend } {
+    if thick > 0.0 { shape_stroke(start, end, thick, color) }
+}
+
+pub fn draw_line_dashed(start: Vector2, end: Vector2, dash_size: i32, space_size: i32, color: Color) needs { Backend } {
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    let length = (dx*dx + dy*dy).sqrt()
+    let dash = dash_size.to_f32()
+    let gap = space_size.to_f32()
+    if length < dash + gap || dash_size <= 0 || space_size < 0 {
+        draw_line_v(start, end, color)
+        return
+    }
+    let inv = 1.0/length
+    let ux = dx*inv
+    let uy = dy*inv
+    let distance: f32 = 0.0
+    rl_begin(RL_LINES)
+    shape_color(color)
+    while distance < length {
+        let stop = (distance + dash).min(length)
+        rl_vertex2f(start.x + distance*ux, start.y + distance*uy)
+        rl_vertex2f(start.x + stop*ux, start.y + stop*uy)
+        if stop + gap <= distance { break }
+        distance = stop + gap
+    }
+    rl_end()
+}
+
+/// Vertices are supplied counterclockwise.
+pub fn draw_triangle(a: Vector2, b: Vector2, c: Vector2, color: Color) needs { Backend } {
+    draw_triangle_gradient(a, b, c, color, color, color)
+}
+
+pub fn draw_triangle_gradient(a: Vector2, b: Vector2, c: Vector2, ca: Color, cb: Color, cc: Color) needs { Backend } {
+    shape_gradient(a, b, c, c, ca, cb, cc, cc)
+}
+
+pub fn draw_triangle_lines(a: Vector2, b: Vector2, c: Vector2, color: Color) needs { Backend } {
+    draw_line_strip([a, b, c, a], color)
+}
+
+priv fn shape_lerp(a: Vector2, b: Vector2, scale: f32) -> Vector2 {
+    shape_point(a.x + (b.x - a.x)*scale, a.y + (b.y - a.y)*scale)
+}
+
+pub fn draw_triangle_lines_ex(a: Vector2, b: Vector2, c: Vector2, thick: f32, color: Color) needs { Backend } {
+    let la = vector2_distance(b, c)
+    let lb = vector2_distance(c, a)
+    let lc = vector2_distance(a, b)
+    let perimeter = la + lb + lc
+    let half = perimeter*0.5
+    if half <= 0.0 { return }
+    // Scaling around the incenter keeps the stroke equally wide along all three edges.
+    let radius = (((half - la)*(half - lb)*(half - lc))/half).sqrt()
+    if radius <= 0.0 || thick >= radius {
+        draw_triangle(a, b, c, color)
+        return
+    }
+    let center = shape_point((la*a.x + lb*b.x + lc*c.x)/perimeter, (la*a.y + lb*b.y + lc*c.y)/perimeter)
+    let scale = 1.0 - thick/radius
+    let ua = shape_lerp(center, a, scale)
+    let ub = shape_lerp(center, b, scale)
+    let uc = shape_lerp(center, c, scale)
+    let uv = shape_begin()
+    shape_color(color)
+    if thick < 0.0 {
+        shape_quad(uv, ua, ub, b, a)
+        shape_quad(uv, ub, uc, c, b)
+        shape_quad(uv, uc, ua, a, c)
+    } else {
+        shape_quad(uv, a, b, ub, ua)
+        shape_quad(uv, b, c, uc, ub)
+        shape_quad(uv, c, a, ua, uc)
+    }
+    shape_end()
+}
+
+pub fn draw_triangle_fan(points: [Vector2], color: Color) needs { Backend } {
+    if points.len() < 3 { return }
+    let uv = shape_begin()
+    shape_color(color)
+    for i in 2..points.len() {
+        shape_quad(uv, points[0], points[i - 1], points[i], points[i])
+    }
+    shape_end()
+}
+
+pub fn draw_triangle_strip(points: [Vector2], color: Color) needs { Backend } {
+    if points.len() < 3 { return }
+    rl_begin(RL_TRIANGLES)
+    shape_color(color)
+    for i in 2..points.len() {
+        shape_vertex(points[i])
+        if i%2 == 0 {
+            shape_vertex(points[i - 2])
+            shape_vertex(points[i - 1])
+        } else {
+            shape_vertex(points[i - 1])
+            shape_vertex(points[i - 2])
+        }
+    }
+    rl_end()
+}

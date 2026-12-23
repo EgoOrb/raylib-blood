@@ -1,0 +1,62 @@
+namespace examples
+
+pub fn main() {
+    provide { std.sys.Host, raylib.Backend } {
+        let args = std.os.args()
+        if args.contains("--smoke") { smoke(args.contains("--compute")) }
+        else if args.contains("--audio") { audio_smoke() }
+        else { demo(args.contains("--one-frame")) }
+    }
+}
+
+priv fn camera_at(position: raylib.Vector3) -> raylib.Camera3D {
+    raylib.Camera3D {
+        position, target: raylib.vector3_zero()
+        up: raylib.Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+        projection: raylib.CAMERA_PERSPECTIVE, fovy: 45.0
+    }
+}
+
+priv fn demo(one_frame: bool) needs { raylib.Backend } {
+    raylib.init_window(960, 540, "Wave field  |  raylib in Blood")
+    defer raylib.close_window()
+    raylib.set_target_fps(60)
+    let time: f32 = 0.0
+    let angle: f32 = 0.75
+    let paused = false
+    let midnight = raylib.Color { r: 12, g: 16, b: 33, a: 255 }
+    let mint = raylib.Color { r: 97, g: 242, b: 205, a: 255 }
+    let indigo = raylib.Color { r: 76, g: 58, b: 193, a: 255 }
+
+    while !raylib.window_should_close() {
+        let dt = raylib.get_frame_time()
+        if raylib.is_key_pressed(raylib.KEY_SPACE) { paused = !paused }
+        if raylib.is_key_down(raylib.KEY_LEFT) { angle -= dt }
+        if raylib.is_key_down(raylib.KEY_RIGHT) { angle += dt }
+        if !paused { time += dt }
+        let camera = camera_at(raylib.Vector3 {
+            x: 13.0*std.f32.sin(angle), y: 10.0, z: 13.0*std.f32.cos(angle)
+        })
+        raylib.begin_drawing()
+        raylib.clear_background(midnight)
+        raylib.begin_mode_3d(camera)
+        for i in 0..15 {
+            for j in 0..15 {
+                let x = (i.to_f32() - 7.0)*0.66
+                let z = (j.to_f32() - 7.0)*0.66
+                let wave = 0.5 + 0.5*std.f32.sin(1.6*std.f32.sqrt(x*x + z*z) - time*2.7)
+                let center = raylib.Vector3 { x, y: wave - 0.5, z }
+                let color = raylib.color_lerp(indigo, mint, wave)
+                raylib.draw_cube(center, 0.56, 1.0, 0.56, color)
+                raylib.draw_cube_wires(center, 0.56, 1.0, 0.56, midnight)
+            }
+        }
+        raylib.end_mode_3d()
+        raylib.draw_text("WAVE FIELD", 32, 30, 30, mint)
+        raylib.draw_text("raylib  /  Blood", 34, 68, 18, raylib.RAYWHITE)
+        let toggle = if paused { "resume" } else { "pause" }
+        raylib.draw_text("SPACE   $toggle       LEFT / RIGHT   rotate", 32, 492, 16, raylib.RAYWHITE)
+        raylib.end_drawing()
+        if one_frame { break }
+    }
+}

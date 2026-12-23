@@ -1,0 +1,37 @@
+namespace raylib
+
+/// Raw DEFLATE, compatible with raylib's sdefl streams.
+pub fn compress_data(bytes: [u8]) -> Vec<u8> {
+    std.compress.deflate.deflate(bytes)
+}
+
+/// Match the default MAX_DECOMPRESSION_SIZE of 64 MiB.
+pub fn decompress_data(bytes: [u8]) -> Vec<u8> fails { std.compress.deflate.Error } {
+    std.compress.deflate.inflate(bytes, std.compress.deflate.Options { max_out: 64*1024*1024 })?
+}
+
+pub fn encode_data_base64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+pub fn decode_data_base64(text: str) -> Vec<u8> fails { std.Malformed } {
+    std.enc.base64_decode_vec(text, .Standard)?
+}
+
+pub fn compute_crc32(bytes: [u8]) -> u32 { std.hash.crc32(bytes) }
+
+pub fn compute_md5(data: [u8]) -> [u32; 4] needs { Backend } {
+    let result: [u32; 4] = [0; 4]
+    Backend.digest(data, mut result)
+    result
+}
+
+pub fn compute_sha1(data: [u8]) -> [u32; 5] needs { Backend } {
+    let result: [u32; 5] = [0; 5]
+    Backend.digest(data, mut result)
+    result
+}
+
+pub fn compute_sha256(data: [u8]) -> [u32; 8] needs { Backend } {
+    let result: [u32; 8] = [0; 8]
+    Backend.digest(data, mut result)
+    result
+}

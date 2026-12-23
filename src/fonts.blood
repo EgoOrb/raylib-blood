@@ -1,0 +1,257 @@
+// Adapted from raylib's rtext.c, including the unordered charset fallback. See LICENSE.
+namespace raylib
+
+/// An owned glyph bitmap. The metrics are expressed in the font's base pixels.
+pub struct GlyphInfo {
+    priv value: i32
+    priv offset_x: i32
+    priv offset_y: i32
+    priv advance_x: i32
+    priv image: Image
+}
+
+/// The atlas is a GPU resource. End its lifetime once with unload_font(move font).
+pub linear struct Font {
+    priv base_size: i32
+    priv glyph_padding: i32
+    priv texture: Texture
+    priv recs: Vec<Rectangle>
+    priv glyphs: Vec<GlyphInfo>
+    priv built_in: bool = false
+}
+
+pub fn font_texture(font: Font) -> view Texture { font.texture }
+pub fn font_base_size(font: Font) -> i32 { font.base_size }
+pub fn font_glyph_count(font: Font) -> i32 { font.glyphs.len().to_i32() }
+pub fn font_glyph_padding(font: Font) -> i32 { font.glyph_padding }
+pub fn font_glyphs(font: Font) -> [GlyphInfo] { font.glyphs.view_of() }
+pub fn font_rectangles(font: Font) -> [Rectangle] { font.recs.view_of() }
+
+/// Build a glyph from an owned bitmap. Atlas generation uses grayscale values
+/// for single-channel glyphs and alpha coverage for color glyphs.
+pub fn glyph_from_image(move image: Image, value: i32, offset_x: i32, offset_y: i32, advance_x: i32) -> GlyphInfo {
+    GlyphInfo { value, offset_x, offset_y, advance_x, image }
+}
+
+pub fn glyph_value(glyph: GlyphInfo) -> i32 { glyph.value }
+pub fn glyph_offset_x(glyph: GlyphInfo) -> i32 { glyph.offset_x }
+pub fn glyph_offset_y(glyph: GlyphInfo) -> i32 { glyph.offset_y }
+pub fn glyph_advance_x(glyph: GlyphInfo) -> i32 { glyph.advance_x }
+pub fn glyph_image(glyph: GlyphInfo) -> view Image { glyph.image }
+
+pub fn is_font_valid(font: Font) -> bool {
+    font.base_size > 0 && !font.glyphs.is_empty() && font.recs.len() == font.glyphs.len()
+}
+
+// The built-in glyphs start at space, in codepoint order. Missing characters
+// use '?' when available, matching the search for fonts with custom charsets.
+priv fn default_index(count: i32, codepoint: i32) -> i32 {
+    if codepoint >= 32 && codepoint - 32 < count { codepoint - 32 }
+    else if count > 31 { 31 } else { 0 }
+}
+
+pub fn get_glyph_index(font: Font, codepoint: i32) -> i32 {
+    if !is_font_valid(font) { return 0 }
+    if font.built_in { return default_index(font_glyph_count(font), codepoint) }
+    let fallback: i32 = 0
+    for i in 0..font.glyphs.len() {
+        let value = font.glyphs[i].value
+        if value == codepoint { return i.to_i32() }
+        if value == 63 { fallback = i.to_i32() }
+    }
+    fallback
+}
+
+/// Return an independent bitmap which can outlive the font.
+pub fn get_glyph_info(font: Font, codepoint: i32) -> GlyphInfo {
+    if !is_font_valid(font) {
+        return GlyphInfo { value: 0, offset_x: 0, offset_y: 0, advance_x: 0, image: empty_image() }
+    }
+    let g = font.glyphs[get_glyph_index(font, codepoint).to_u64()]
+    GlyphInfo { value: g.value, offset_x: g.offset_x, offset_y: g.offset_y, advance_x: g.advance_x, image: image_copy(g.image) }
+}
+
+pub fn get_glyph_atlas_rec(font: Font, codepoint: i32) -> Rectangle {
+    if !is_font_valid(font) { return image_rect(0, 0, 0, 0) }
+    font.recs[get_glyph_index(font, codepoint).to_u64()]
+}
+
+@derive(Copy)
+priv struct TextMetrics {
+    width: f32 = 0.0
+    longest: f32 = 0.0
+    count: i32 = 0
+    max_count: i32 = 0
+    breaks: i32 = 0
+}
+
+priv fn measure_advance(mut metrics: TextMetrics, codepoint: i32, advance: f32) {
+    if codepoint == 10 {
+        metrics.width = 0.0
+        metrics.count = 0
+        metrics.breaks += 1
+        return
+    }
+    metrics.width += advance
+    metrics.count += 1
+    metrics.max_count = std.num.max(metrics.count, metrics.max_count)
+    metrics.longest = std.f32.max(metrics.width, metrics.longest)
+}
+
+priv fn measure_character(mut metrics: TextMetrics, font: Font, codepoint: i32) {
+    let i = get_glyph_index(font, codepoint).to_u64()
+    let glyph = font.glyphs[i]
+    let advance = if glyph.advance_x > 0 { glyph.advance_x.to_f32() } else { font.recs[i].width + glyph.offset_x.to_f32() }
+    measure_advance(mut metrics, codepoint, advance)
+}
+
+priv fn text_dimensions(metrics: TextMetrics, base_size: i32, font_size: f32, spacing: f32) -> Vector2 needs { Backend } {
+    let extra = (metrics.max_count - 1).to_f32()*spacing
+    let height = font_size + metrics.breaks.to_f32()*(font_size + Backend.text_line_spacing().to_f32())
+    Vector2 { x: metrics.longest*(font_size/base_size.to_f32()) + extra, y: height }
+}
+
+/// Measure the longest line and the total height, including configured line spacing.
+pub fn measure_text_ex(font: Font, text: str, font_size: f32, spacing: f32) -> Vector2 needs { Backend } {
+    if !is_font_valid(font) || font.texture.id == 0 || text.is_empty() { return Vector2 { x: 0.0, y: 0.0 } }
+    let metrics = TextMetrics {}
+    for c in text.chars() { measure_character(mut metrics, font, c.to_i32()) }
+    text_dimensions(metrics, font.base_size, font_size, spacing)
+}
+
+pub fn measure_text_codepoints(font: Font, codepoints: [i32], font_size: f32, spacing: f32) -> Vector2 needs { Backend } {
+    if !is_font_valid(font) || font.texture.id == 0 || codepoints.len() == 0 { return Vector2 { x: 0.0, y: 0.0 } }
+    let metrics = TextMetrics {}
+    for c in codepoints { measure_character(mut metrics, font, c) }
+    text_dimensions(metrics, font.base_size, font_size, spacing)
+}
+
+pub fn measure_text(text: str, font_size: i32) -> i32 needs { Backend } {
+    let size = std.num.max(font_size, 10)
+    let base: i32 = 0
+    let count: i32 = 0
+    if text.is_empty() || Backend.font_atlas(mut base, mut count).id == 0 { return 0 }
+    let metrics = TextMetrics {}
+    for c in text.chars() {
+        let rec = Backend.font_rect(default_index(count, c.to_i32()))
+        measure_advance(mut metrics, c.to_i32(), rec.width)
+    }
+    text_dimensions(metrics, base, size.to_f32(), (size/10).to_f32()).x.to_i32_sat()
+}
+
+@derive(Copy)
+priv struct GlyphLayout {
+    rec: Rectangle
+    offset_x: i32 = 0
+    offset_y: i32 = 0
+    advance_x: i32 = 0
+}
+
+priv fn glyph_layout(font: Font, codepoint: i32) -> GlyphLayout {
+    let i = get_glyph_index(font, codepoint).to_u64()
+    let glyph = font.glyphs[i]
+    GlyphLayout { rec: font.recs[i], offset_x: glyph.offset_x, offset_y: glyph.offset_y, advance_x: glyph.advance_x }
+}
+
+priv fn draw_glyph(texture: Texture, pad: f32, glyph: GlyphLayout, position: Vector2, scale: f32, tint: Color) needs { Backend } {
+    let rec = glyph.rec
+    let source = Rectangle { x: rec.x - pad, y: rec.y - pad, width: rec.width + 2.0*pad, height: rec.height + 2.0*pad }
+    let target = Rectangle {
+        x: position.x + glyph.offset_x.to_f32()*scale - pad*scale
+        y: position.y + glyph.offset_y.to_f32()*scale - pad*scale
+        width: source.width*scale
+        height: source.height*scale
+    }
+    draw_texture_pro(texture, source, target, Vector2 { x: 0.0, y: 0.0 }, 0.0, tint)
+}
+
+pub fn draw_text_codepoint(font: Font, codepoint: i32, position: Vector2, font_size: f32, tint: Color) needs { Backend } {
+    if !is_font_valid(font) { return }
+    draw_glyph(font.texture, font.glyph_padding.to_f32(), glyph_layout(font, codepoint), position, font_size/font.base_size.to_f32(), tint)
+}
+
+@derive(Copy)
+priv struct TextRun {
+    texture: Texture
+    pad: f32 = 0.0
+    origin: Vector2
+    size: f32
+    scale: f32
+    spacing: f32
+    tint: Color
+}
+
+priv fn text_run(font: Font, origin: Vector2, size: f32, spacing: f32, tint: Color) -> TextRun {
+    TextRun { texture: font.texture, pad: font.glyph_padding.to_f32(), origin, size,
+              scale: size/font.base_size.to_f32(), spacing, tint }
+}
+
+// Keep the UTF-8 drawing path allocation-free and share pen movement with the integer slice API.
+priv fn draw_character(mut pen: Vector2, run: TextRun, c: i32, glyph: GlyphLayout) needs { Backend } {
+    if c == 10 {
+        pen.y += run.size + Backend.text_line_spacing().to_f32()
+        pen.x = 0.0
+        return
+    }
+    if c != 32 && c != 9 {
+        let pos = Vector2 { x: run.origin.x + pen.x, y: run.origin.y + pen.y }
+        draw_glyph(run.texture, run.pad, glyph, pos, run.scale, run.tint)
+    }
+    let advance = if glyph.advance_x == 0 { glyph.rec.width } else { glyph.advance_x.to_f32() }
+    pen.x += advance*run.scale + run.spacing
+}
+
+// Read only atlas rectangles for ordinary labels. CPU bitmaps are copied into
+// owned storage only when the caller explicitly requests the full default font.
+priv fn draw_default(text: str, origin: Vector2, size: f32, spacing: f32, tint: Color) needs { Backend } {
+    let base: i32 = 0
+    let count: i32 = 0
+    let texture = Backend.font_atlas(mut base, mut count)
+    if texture.id == 0 { return }
+    let run = TextRun { texture, origin, size, scale: size/base.to_f32(), spacing, tint }
+    let pen = Vector2 { x: 0.0, y: 0.0 }
+    for c in text.chars() {
+        let rec = Backend.font_rect(default_index(count, c.to_i32()))
+        draw_character(mut pen, run, c.to_i32(), GlyphLayout { rec })
+    }
+}
+
+pub fn draw_text_codepoints(font: Font, codepoints: [i32], position: Vector2, font_size: f32, spacing: f32, tint: Color) needs { Backend } {
+    if !is_font_valid(font) { return }
+    let pen = Vector2 { x: 0.0, y: 0.0 }
+    let run = text_run(font, position, font_size, spacing, tint)
+    for c in codepoints { draw_character(mut pen, run, c, glyph_layout(font, c)) }
+}
+
+pub fn draw_text_ex(font: Font, text: str, position: Vector2, font_size: f32, spacing: f32, tint: Color) needs { Backend } {
+    if font.texture.id == 0 {
+        draw_default(text, position, font_size, spacing, tint)
+        return
+    }
+    if !is_font_valid(font) { return }
+    let pen = Vector2 { x: 0.0, y: 0.0 }
+    let run = text_run(font, position, font_size, spacing, tint)
+    for c in text.chars() { draw_character(mut pen, run, c.to_i32(), glyph_layout(font, c.to_i32())) }
+}
+
+pub fn draw_text(text: str, pos_x: i32, pos_y: i32, font_size: i32, color: Color) needs { Backend } {
+    let size = std.num.max(font_size, 10)
+    let position = Vector2 { x: pos_x.to_f32(), y: pos_y.to_f32() }
+    draw_default(text, position, size.to_f32(), (size/10).to_f32(), color)
+}
+
+pub fn draw_text_pro(font: Font, text: str, position: Vector2, origin: Vector2, rotation: f32, font_size: f32, spacing: f32, tint: Color) needs { Backend } {
+    rl_push_matrix()
+    defer rl_pop_matrix()
+    rl_translatef(position.x, position.y, 0.0)
+    rl_rotatef(rotation, 0.0, 0.0, 1.0)
+    rl_translatef(-origin.x, -origin.y, 0.0)
+    draw_text_ex(font, text, Vector2 { x: 0.0, y: 0.0 }, font_size, spacing, tint)
+}
+
+pub fn draw_fps(pos_x: i32, pos_y: i32) needs { Backend } {
+    let fps = get_fps()
+    let color = if fps < 15 { RED } else if fps < 30 { ORANGE } else { LIME }
+    let label = if fps >= 0 && fps < 10 { " $fps FPS" } else { "$fps FPS" }
+    draw_text(label, pos_x, pos_y, 20, color)
+}

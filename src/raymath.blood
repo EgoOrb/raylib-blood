@@ -1,0 +1,71 @@
+// Ported from raymath.h (raylib 6.5-dev, zlib license).
+// Copyright (c) 2015-2026 Ramon Santamaria (@raysan5)
+//
+// This software is provided "as-is", without any express or implied warranty. In no event
+// will the authors be held liable for any damages arising from the use of this software.
+//
+// Permission is granted to anyone to use this software for any purpose, including commercial
+// applications, and to alter it and redistribute it freely, subject to the following restrictions:
+//
+//   1. The origin of this software must not be misrepresented; you must not claim that you
+//   wrote the original software. If you use this software in a product, an acknowledgment
+//   in the product documentation would be appreciated but is not required.
+//
+//   2. Altered source versions must be plainly marked as such, and must not be misrepresented
+//   as being the original software.
+//
+//   3. This notice may not be removed or altered from any source distribution.
+namespace raylib
+
+pub const EPSILON: f32 = 0.000001
+
+@repr(C) @derive(Copy)
+pub struct Float3 {
+    pub v: [f32; 3]
+}
+
+@repr(C) @derive(Copy)
+pub struct Float16 {
+    pub v: [f32; 16]
+}
+
+pub fn clamp(value: f32, min: f32, max: f32) -> f32 {
+    let v = if value < min { min } else { value }
+    if v > max { max } else { v }
+}
+
+pub fn lerp(start: f32, end: f32, amount: f32) -> f32 {
+    start + amount * (end - start)
+}
+
+pub fn normalize(value: f32, start: f32, end: f32) -> f32 {
+    (value - start) / (end - start)
+}
+
+pub fn remap(value: f32, input_start: f32, input_end: f32, output_start: f32, output_end: f32) -> f32 {
+    normalize(value, input_start, input_end) * (output_end - output_start) + output_start
+}
+
+/// Wrap into the half-open interval [min, max).
+pub fn wrap(value: f32, min: f32, max: f32) -> f32 {
+    let width = max - min
+    value - width * std.f32.floor((value - min) / width)
+}
+
+/// Relative comparison with an absolute tolerance of EPSILON near zero.
+pub fn float_equals(x: f32, y: f32) -> bool {
+    let magnitude = std.f32.max(std.f32.abs(x), std.f32.abs(y))
+    std.f32.abs(x - y) <= EPSILON * std.f32.max(1.0, magnitude)
+}
+
+// Basis weights for glTF cubic Hermite vector and quaternion interpolation.
+priv fn hermite_weights(t: f32) -> Vector4 {
+    let t2 = t * t
+    let t3 = t2 * t
+    Vector4 {
+        x: 2.0 * t3 - 3.0 * t2 + 1.0
+        y: t3 - 2.0 * t2 + t
+        z: -2.0 * t3 + 3.0 * t2
+        w: t3 - t2
+    }
+}

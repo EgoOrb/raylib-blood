@@ -1,0 +1,335 @@
+// Ported from raymath.h (raylib 6.5-dev, zlib license).
+namespace raylib
+
+/// Laplace expansion along the first row.
+pub fn matrix_determinant(m: Matrix) -> f32 {
+    let a = m.m10 * m.m15 - m.m11 * m.m14
+    let b = m.m6 * m.m15 - m.m7 * m.m14
+    let c = m.m6 * m.m11 - m.m7 * m.m10
+    let d = m.m2 * m.m15 - m.m3 * m.m14
+    let e = m.m2 * m.m11 - m.m3 * m.m10
+    let f = m.m2 * m.m7 - m.m3 * m.m6
+    m.m0 * (m.m5 * a - m.m9 * b + m.m13 * c) -
+        m.m4 * (m.m1 * a - m.m9 * d + m.m13 * e) +
+        m.m8 * (m.m1 * b - m.m5 * d + m.m13 * f) -
+        m.m12 * (m.m1 * c - m.m5 * e + m.m9 * f)
+}
+
+pub fn matrix_trace(m: Matrix) -> f32 {
+    m.m0 + m.m5 + m.m10 + m.m15
+}
+
+pub fn matrix_transpose(m: Matrix) -> Matrix {
+    Matrix {
+        m0: m.m0, m4: m.m1, m8: m.m2, m12: m.m3
+        m1: m.m4, m5: m.m5, m9: m.m6, m13: m.m7
+        m2: m.m8, m6: m.m9, m10: m.m10, m14: m.m11
+        m3: m.m12, m7: m.m13, m11: m.m14, m15: m.m15
+    }
+}
+
+/// Compute the adjugate and reciprocal determinant from the same 2x2 minors.
+/// Singular inputs produce IEEE infinities or NaNs.
+pub fn matrix_invert(m: Matrix) -> Matrix {
+    let b00 = m.m0 * m.m5 - m.m1 * m.m4
+    let b01 = m.m0 * m.m6 - m.m2 * m.m4
+    let b02 = m.m0 * m.m7 - m.m3 * m.m4
+    let b03 = m.m1 * m.m6 - m.m2 * m.m5
+    let b04 = m.m1 * m.m7 - m.m3 * m.m5
+    let b05 = m.m2 * m.m7 - m.m3 * m.m6
+    let b06 = m.m8 * m.m13 - m.m9 * m.m12
+    let b07 = m.m8 * m.m14 - m.m10 * m.m12
+    let b08 = m.m8 * m.m15 - m.m11 * m.m12
+    let b09 = m.m9 * m.m14 - m.m10 * m.m13
+    let b10 = m.m9 * m.m15 - m.m11 * m.m13
+    let b11 = m.m10 * m.m15 - m.m11 * m.m14
+    let inv = 1.0 / (b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06)
+    Matrix {
+        m0: (m.m5 * b11 - m.m6 * b10 + m.m7 * b09) * inv
+        m1: (-m.m1 * b11 + m.m2 * b10 - m.m3 * b09) * inv
+        m2: (m.m13 * b05 - m.m14 * b04 + m.m15 * b03) * inv
+        m3: (-m.m9 * b05 + m.m10 * b04 - m.m11 * b03) * inv
+        m4: (-m.m4 * b11 + m.m6 * b08 - m.m7 * b07) * inv
+        m5: (m.m0 * b11 - m.m2 * b08 + m.m3 * b07) * inv
+        m6: (-m.m12 * b05 + m.m14 * b02 - m.m15 * b01) * inv
+        m7: (m.m8 * b05 - m.m10 * b02 + m.m11 * b01) * inv
+        m8: (m.m4 * b10 - m.m5 * b08 + m.m7 * b06) * inv
+        m9: (-m.m0 * b10 + m.m1 * b08 - m.m3 * b06) * inv
+        m10: (m.m12 * b04 - m.m13 * b02 + m.m15 * b00) * inv
+        m11: (-m.m8 * b04 + m.m9 * b02 - m.m11 * b00) * inv
+        m12: (-m.m4 * b09 + m.m5 * b07 - m.m6 * b06) * inv
+        m13: (m.m0 * b09 - m.m1 * b07 + m.m2 * b06) * inv
+        m14: (-m.m12 * b03 + m.m13 * b01 - m.m14 * b00) * inv
+        m15: (m.m8 * b03 - m.m9 * b01 + m.m10 * b00) * inv
+    }
+}
+
+pub fn matrix_identity() -> Matrix {
+    matrix_scale(1.0, 1.0, 1.0)
+}
+
+pub fn matrix_add(a: Matrix, b: Matrix) -> Matrix {
+    Matrix {
+        m0: a.m0 + b.m0, m4: a.m4 + b.m4, m8: a.m8 + b.m8, m12: a.m12 + b.m12
+        m1: a.m1 + b.m1, m5: a.m5 + b.m5, m9: a.m9 + b.m9, m13: a.m13 + b.m13
+        m2: a.m2 + b.m2, m6: a.m6 + b.m6, m10: a.m10 + b.m10, m14: a.m14 + b.m14
+        m3: a.m3 + b.m3, m7: a.m7 + b.m7, m11: a.m11 + b.m11, m15: a.m15 + b.m15
+    }
+}
+
+pub fn matrix_subtract(a: Matrix, b: Matrix) -> Matrix {
+    Matrix {
+        m0: a.m0 - b.m0, m4: a.m4 - b.m4, m8: a.m8 - b.m8, m12: a.m12 - b.m12
+        m1: a.m1 - b.m1, m5: a.m5 - b.m5, m9: a.m9 - b.m9, m13: a.m13 - b.m13
+        m2: a.m2 - b.m2, m6: a.m6 - b.m6, m10: a.m10 - b.m10, m14: a.m14 - b.m14
+        m3: a.m3 - b.m3, m7: a.m7 - b.m7, m11: a.m11 - b.m11, m15: a.m15 - b.m15
+    }
+}
+
+/// Compose in raymath order. The transform on the left acts first.
+pub fn matrix_multiply(a: Matrix, b: Matrix) -> Matrix {
+    Matrix {
+        m0: a.m0 * b.m0 + a.m1 * b.m4 + a.m2 * b.m8 + a.m3 * b.m12
+        m4: a.m4 * b.m0 + a.m5 * b.m4 + a.m6 * b.m8 + a.m7 * b.m12
+        m8: a.m8 * b.m0 + a.m9 * b.m4 + a.m10 * b.m8 + a.m11 * b.m12
+        m12: a.m12 * b.m0 + a.m13 * b.m4 + a.m14 * b.m8 + a.m15 * b.m12
+        m1: a.m0 * b.m1 + a.m1 * b.m5 + a.m2 * b.m9 + a.m3 * b.m13
+        m5: a.m4 * b.m1 + a.m5 * b.m5 + a.m6 * b.m9 + a.m7 * b.m13
+        m9: a.m8 * b.m1 + a.m9 * b.m5 + a.m10 * b.m9 + a.m11 * b.m13
+        m13: a.m12 * b.m1 + a.m13 * b.m5 + a.m14 * b.m9 + a.m15 * b.m13
+        m2: a.m0 * b.m2 + a.m1 * b.m6 + a.m2 * b.m10 + a.m3 * b.m14
+        m6: a.m4 * b.m2 + a.m5 * b.m6 + a.m6 * b.m10 + a.m7 * b.m14
+        m10: a.m8 * b.m2 + a.m9 * b.m6 + a.m10 * b.m10 + a.m11 * b.m14
+        m14: a.m12 * b.m2 + a.m13 * b.m6 + a.m14 * b.m10 + a.m15 * b.m14
+        m3: a.m0 * b.m3 + a.m1 * b.m7 + a.m2 * b.m11 + a.m3 * b.m15
+        m7: a.m4 * b.m3 + a.m5 * b.m7 + a.m6 * b.m11 + a.m7 * b.m15
+        m11: a.m8 * b.m3 + a.m9 * b.m7 + a.m10 * b.m11 + a.m11 * b.m15
+        m15: a.m12 * b.m3 + a.m13 * b.m7 + a.m14 * b.m11 + a.m15 * b.m15
+    }
+}
+
+pub fn matrix_multiply_value(a: Matrix, value: f32) -> Matrix {
+    Matrix {
+        m0: a.m0 * value, m4: a.m4 * value, m8: a.m8 * value, m12: a.m12 * value
+        m1: a.m1 * value, m5: a.m5 * value, m9: a.m9 * value, m13: a.m13 * value
+        m2: a.m2 * value, m6: a.m6 * value, m10: a.m10 * value, m14: a.m14 * value
+        m3: a.m3 * value, m7: a.m7 * value, m11: a.m11 * value, m15: a.m15 * value
+    }
+}
+
+pub fn matrix_translate(x: f32, y: f32, z: f32) -> Matrix {
+    let m = matrix_identity()
+    m.m12 = x
+    m.m13 = y
+    m.m14 = z
+    m
+}
+
+pub fn matrix_scale(x: f32, y: f32, z: f32) -> Matrix {
+    Matrix {
+        m0: x, m4: 0.0, m8: 0.0, m12: 0.0
+        m1: 0.0, m5: y, m9: 0.0, m13: 0.0
+        m2: 0.0, m6: 0.0, m10: z, m14: 0.0
+        m3: 0.0, m7: 0.0, m11: 0.0, m15: 1.0
+    }
+}
+
+/// Rotate around an arbitrary axis by an angle in radians.
+pub fn matrix_rotate(axis: Vector3, angle: f32) -> Matrix {
+    let a = vector3_normalize(axis)
+    let (s, c) = std.f32.sin_cos(angle)
+    let t = 1.0 - c
+    let m = matrix_identity()
+    m.m0 = a.x * a.x * t + c
+    m.m1 = a.y * a.x * t + a.z * s
+    m.m2 = a.z * a.x * t - a.y * s
+    m.m4 = a.x * a.y * t - a.z * s
+    m.m5 = a.y * a.y * t + c
+    m.m6 = a.z * a.y * t + a.x * s
+    m.m8 = a.x * a.z * t + a.y * s
+    m.m9 = a.y * a.z * t - a.x * s
+    m.m10 = a.z * a.z * t + c
+    m
+}
+
+pub fn matrix_rotate_x(angle: f32) -> Matrix {
+    let (s, c) = std.f32.sin_cos(angle)
+    let m = matrix_identity()
+    m.m5 = c
+    m.m6 = s
+    m.m9 = -s
+    m.m10 = c
+    m
+}
+
+pub fn matrix_rotate_y(angle: f32) -> Matrix {
+    let (s, c) = std.f32.sin_cos(angle)
+    let m = matrix_identity()
+    m.m0 = c
+    m.m2 = -s
+    m.m8 = s
+    m.m10 = c
+    m
+}
+
+pub fn matrix_rotate_z(angle: f32) -> Matrix {
+    let (s, c) = std.f32.sin_cos(angle)
+    let m = matrix_identity()
+    m.m0 = c
+    m.m1 = s
+    m.m4 = -s
+    m.m5 = c
+    m
+}
+
+pub fn matrix_rotate_xyz(angle: Vector3) -> Matrix {
+    let (sx, cx) = std.f32.sin_cos(-angle.x)
+    let (sy, cy) = std.f32.sin_cos(-angle.y)
+    let (sz, cz) = std.f32.sin_cos(-angle.z)
+    let m = matrix_identity()
+    m.m0 = cz * cy
+    m.m1 = cz * sy * sx - sz * cx
+    m.m2 = cz * sy * cx + sz * sx
+    m.m4 = sz * cy
+    m.m5 = sz * sy * sx + cz * cx
+    m.m6 = sz * sy * cx - cz * sx
+    m.m8 = -sy
+    m.m9 = cy * sx
+    m.m10 = cy * cx
+    m
+}
+
+pub fn matrix_rotate_zyx(angle: Vector3) -> Matrix {
+    let (sx, cx) = std.f32.sin_cos(angle.x)
+    let (sy, cy) = std.f32.sin_cos(angle.y)
+    let (sz, cz) = std.f32.sin_cos(angle.z)
+    let m = matrix_identity()
+    m.m0 = cz * cy
+    m.m4 = cz * sy * sx - cx * sz
+    m.m8 = sz * sx + cz * cx * sy
+    m.m1 = cy * sz
+    m.m5 = cz * cx + sz * sy * sx
+    m.m9 = cx * sz * sy - cz * sx
+    m.m2 = -sy
+    m.m6 = cy * sx
+    m.m10 = cy * cx
+    m
+}
+
+pub fn matrix_frustum(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Matrix {
+    let width = right - left
+    let height = top - bottom
+    let depth = far - near
+    let m = matrix_scale(near * 2.0 / width, near * 2.0 / height, -(far + near) / depth)
+    m.m8 = (right + left) / width
+    m.m9 = (top + bottom) / height
+    m.m11 = -1.0
+    m.m14 = -(far * near * 2.0) / depth
+    m.m15 = 0.0
+    m
+}
+
+/// Perspective projection with vertical field of view in radians.
+pub fn matrix_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Matrix {
+    let top = near * std.f32.tan(fov_y * 0.5)
+    let right = top * aspect
+    matrix_frustum(-right, right, -top, top, near, far)
+}
+
+pub fn matrix_ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Matrix {
+    let width = right - left
+    let height = top - bottom
+    let depth = far - near
+    let m = matrix_scale(2.0 / width, 2.0 / height, -2.0 / depth)
+    m.m12 = -(left + right) / width
+    m.m13 = -(top + bottom) / height
+    m.m14 = -(far + near) / depth
+    m
+}
+
+pub fn matrix_look_at(eye: Vector3, target: Vector3, up: Vector3) -> Matrix {
+    let z = vector3_normalize(vector3_subtract(eye, target))
+    let x = vector3_normalize(vector3_cross_product(up, z))
+    let y = vector3_cross_product(z, x)
+    Matrix {
+        m0: x.x, m4: x.y, m8: x.z, m12: -vector3_dot_product(x, eye)
+        m1: y.x, m5: y.y, m9: y.z, m13: -vector3_dot_product(y, eye)
+        m2: z.x, m6: z.y, m10: z.z, m14: -vector3_dot_product(z, eye)
+        m3: 0.0, m7: 0.0, m11: 0.0, m15: 1.0
+    }
+}
+
+/// Return the columns in OpenGL upload order.
+pub fn matrix_to_float_v(m: Matrix) -> Float16 {
+    Float16 { v: [
+        m.m0, m.m1, m.m2, m.m3,
+        m.m4, m.m5, m.m6, m.m7,
+        m.m8, m.m9, m.m10, m.m11,
+        m.m12, m.m13, m.m14, m.m15
+    ] }
+}
+
+pub fn matrix_to_float(m: Matrix) -> [f32; 16] {
+    matrix_to_float_v(m).v
+}
+
+priv fn matrix_from_axes(x: Vector3, y: Vector3, z: Vector3, offset: Vector3) -> Matrix {
+    Matrix {
+        m0: x.x, m4: y.x, m8: z.x, m12: offset.x
+        m1: x.y, m5: y.y, m9: z.y, m13: offset.y
+        m2: x.z, m6: y.z, m10: z.z, m14: offset.z
+        m3: 0.0, m7: 0.0, m11: 0.0, m15: 1.0
+    }
+}
+
+pub fn matrix_compose(translation: Vector3, rotation: Vector4, scale: Vector3) -> Matrix {
+    let x = vector3_rotate_by_quaternion(Vector3 { x: scale.x, y: 0.0, z: 0.0 }, rotation)
+    let y = vector3_rotate_by_quaternion(Vector3 { x: 0.0, y: scale.y, z: 0.0 }, rotation)
+    let z = vector3_rotate_by_quaternion(Vector3 { x: 0.0, y: 0.0, z: scale.z }, rotation)
+    matrix_from_axes(x, y, z, translation)
+}
+
+priv fn max_abs_component(v: Vector3) -> f32 {
+    std.f32.max(std.f32.abs(v.x), std.f32.max(std.f32.abs(v.y), std.f32.abs(v.z)))
+}
+
+priv fn remove_shear(v: Vector3, axis: Vector3) -> Vector3 {
+    vector3_subtract(v, vector3_scale(axis, vector3_dot_product(axis, v)))
+}
+
+/// Separate translation, rotation and scale from an affine transform, discarding shear.
+pub fn matrix_decompose(m: Matrix, mut translation: Vector3, mut rotation: Vector4, mut scale: Vector3) {
+    translation = Vector3 { x: m.m12, y: m.m13, z: m.m14 }
+    let x = Vector3 { x: m.m0, y: m.m1, z: m.m2 }
+    let y = Vector3 { x: m.m4, y: m.m5, z: m.m6 }
+    let z = Vector3 { x: m.m8, y: m.m9, z: m.m10 }
+
+    // Rescale before Gram-Schmidt to keep squared lengths in range.
+    let eps: f32 = 0.000000001
+    let largest_xy = std.f32.max(max_abs_component(x), max_abs_component(y))
+    let stabilizer = std.f32.max(eps, std.f32.max(largest_xy, max_abs_component(z)))
+    let inv = 1.0 / stabilizer
+    x = vector3_scale(x, inv)
+    y = vector3_scale(y, inv)
+    z = vector3_scale(z, inv)
+
+    let sx = vector3_length(x)
+    if sx > eps { x = vector3_scale(x, 1.0 / sx) }
+    y = remove_shear(y, x)
+    let sy = vector3_length(y)
+    if sy > eps { y = vector3_scale(y, 1.0 / sy) }
+    z = remove_shear(remove_shear(z, x), y)
+    let sz = vector3_length(z)
+    if sz > eps { z = vector3_scale(z, 1.0 / sz) }
+
+    // Carry any reflection in the scale, leaving the axes right-handed.
+    let factors = Vector3 { x: sx, y: sy, z: sz }
+    if vector3_dot_product(x, vector3_cross_product(y, z)) < 0.0 {
+        factors = vector3_negate(factors)
+        x = vector3_negate(x)
+        y = vector3_negate(y)
+        z = vector3_negate(z)
+    }
+    scale = vector3_scale(factors, stabilizer)
+    rotation = quaternion_from_matrix(matrix_from_axes(x, y, z, vector3_zero()))
+}

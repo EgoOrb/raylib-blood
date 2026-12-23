@@ -1,0 +1,136 @@
+// Adapted from raylib's rcore.c. See LICENSE.
+namespace raylib
+
+// Use the same callback slots as the codecs. A handled null result is a failed
+// virtual file read and must never fall through to the host filesystem.
+priv fn read_storage(path: str, text: bool) -> Option<Vec<u8>> needs { Backend } {
+    provide { std.mem.Arena } {
+        let name = as_cstr(path)
+        let handled = false
+        let size: i32 = 0
+        let result = Backend.storage_read_hook(name, text, mut size, mut handled)
+        if handled {
+            let .Some(ptr) = result else { return .None }
+            return .Some(take_native_bytes(ptr, size))
+        }
+        let mode = if text { c"rt" } else { c"rb" }
+        let .Some(file) = Backend.storage_open(name, mode) else { return .None }
+        defer Backend.storage_close(file)
+        let length = Backend.storage_size(file)
+        if length < 0 || length > 2147483647 { return .None }
+        let data = mem_alloc(length.to_u32())
+        if length > 0 {
+            let count = Backend.storage_read(mut data, 1, length.to_u64(), file)
+            data.truncate(count)
+        }
+        .Some(move data)
+    }
+}
+
+pub fn load_file_data(file_name: str) -> Vec<u8> needs { Backend } {
+    read_storage(file_name, false) ?? []
+}
+
+pub fn unload_file_data(move data: Vec<u8>) { mem_free(move data) }
+
+/// Empty files yield .Some(""). Missing files and invalid UTF-8 yield .None.
+pub fn load_file_text(file_name: str) -> Option<str> needs { Backend } {
+    let .Some(bytes) = read_storage(file_name, true) else { return .None }
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
+    (try std.text.from_utf8_slice(bytes[0..end])).ok()
+}
+
+pub fn unload_file_text(move text: Option<str>) { let _ = move text }
+
+pub fn save_file_data(file_name: str, data: [u8]) -> bool needs { Backend } {
+    if data.len() > 2147483647 { return false }
+    provide { std.mem.Arena } {
+        let name = as_cstr(file_name)
+        let hook = Backend.storage_write_hook(name, data, data.len().to_i32())
+        if hook >= 0 { return hook != 0 }
+        let .Some(file) = Backend.storage_open(name, c"wb") else { return false }
+        let written = Backend.storage_write(data, 1, data.len(), file)
+        Backend.storage_close(file) == 0 && written == data.len()
+    }
+}
+
+pub fn save_file_text(file_name: str, text: str) -> bool needs { Backend } {
+    provide { std.mem.Arena } {
+        let name = as_cstr(file_name)
+        let contents = as_cstr(text)
+        let hook = Backend.storage_text_hook(name, contents)
+        if hook >= 0 { return hook != 0 }
+        let .Some(file) = Backend.storage_open(name, c"wt") else { return false }
+        let result = Backend.storage_puts(contents, file)
+        Backend.storage_close(file) == 0 && result >= 0
+    }
+}
+
+/// Export an array and its byte count using raylib's NAME_DATA and NAME_DATA_SIZE naming.
+pub fn export_data_as_code(data: [u8], file_name: str) -> bool needs { Backend } {
+    if data.len() == 0 || data.len() > 2147483647 { return false }
+    let id = export_identifier(get_file_name_without_ext(file_name))
+    let out = std.bytes.Bytes.new()
+    out.push_str("// Raw bytes exported by raylib-blood.\n\n")
+    out.push_str("#define ${id}_DATA_SIZE     ${data.len()}\n\n")
+    out.push_str("static unsigned char ${id}_DATA[${id}_DATA_SIZE] = {")
+    for i in 0..data.len() {
+        if i%20 == 0 { out.push_str("\n    ") }
+        let byte = data[i].to_u64()
+        out.push_str("0x")
+        out.push_byte(std.enc.hex_digit_lower(byte >> 4))
+        out.push_byte(std.enc.hex_digit_lower(byte & 15))
+        if i + 1 < data.len() { out.push_str(", ") }
+    }
+    out.push_str("\n};\n")
+    save_file_text(file_name, out.to_str() ?? "")
+}
+
+pub fn file_exists(file_name: str) -> bool needs { Backend } {
+    provide { std.mem.Arena } { Backend.storage_access(as_cstr(file_name)) == 0 }
+}
+
+pub fn file_remove(file_name: str) -> i32 needs { Backend } {
+    if !file_exists(file_name) { return -1 }
+    provide { std.mem.Arena } { Backend.storage_remove(as_cstr(file_name)) }
+}
+
+pub fn file_rename(file_name: str, file_rename: str) -> i32 needs { Backend } {
+    if !file_exists(file_name) { return -1 }
+    provide { std.mem.Arena } { Backend.storage_rename(as_cstr(file_name), as_cstr(file_rename)) }
+}
+
+pub fn get_file_length(file_name: str) -> i32 needs { Backend } {
+    provide { std.mem.Arena } {
+        let .Some(file) = Backend.storage_open(as_cstr(file_name), c"rb") else { return 0 }
+        defer Backend.storage_close(file)
+        let size = Backend.storage_size(file)
+        if size < 0 || size > 2147483647 { return 0 }
+        size.to_i32()
+    }
+}
+
+pub fn get_file_mod_time(file_name: str) -> i64 needs { Backend } {
+    let modified: i64 = 0
+    provide { std.mem.Arena } { Backend.storage_stat(as_cstr(file_name), mut modified) }
+    modified
+}
+
+priv fn storage_kind(path: str) -> i32 needs { Backend } {
+    let modified: i64 = 0
+    provide { std.mem.Arena } { Backend.storage_stat(as_cstr(path), mut modified) }
+}
+
+pub fn is_path_file(path: str) -> bool needs { Backend } { storage_kind(path) == 1 }
+
+pub fn is_path_directory(path: str) -> bool needs { Backend } { storage_kind(path) == 2 }
+
+priv fn export_identifier(stem: str) -> str {
+    let name = std.bytes.Bytes.with_capacity(stem.len() + 1)
+    if stem.is_empty() || (stem.byte(0) >= '0' && stem.byte(0) <= '9') { name.push_byte('_') }
+    for i in 0..stem.len() {
+        let c = stem.byte(i)
+        name.push_byte(if std.text.is_ascii_alpha(c) || (c >= '0' && c <= '9') { std.text.ascii_upper(c) } else { '_' })
+    }
+    name.to_str() ?? ""
+}

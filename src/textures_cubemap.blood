@@ -1,0 +1,151 @@
+// Adapted from raylib's rtextures.c. See LICENSE for the original notice.
+namespace raylib
+
+// Atlas dimensions must be exact. Integer division alone can misclassify
+// other layouts, especially small equirectangular images.
+priv fn cubemap_layout(width: i32, height: i32) -> i32 {
+    let w = width.to_i64()
+    let h = height.to_i64()
+    if w == h*6 { return CUBEMAP_LAYOUT_LINE_HORIZONTAL }
+    if h == w*6 { return CUBEMAP_LAYOUT_LINE_VERTICAL }
+    if w*3 == h*4 { return CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE }
+    if w*4 == h*3 { return CUBEMAP_LAYOUT_CROSS_THREE_BY_FOUR }
+    if w == 2*h { return CUBEMAP_LAYOUT_PANORAMA }
+    CUBEMAP_LAYOUT_AUTO_DETECT
+}
+
+priv fn cubemap_size(width: i32, layout: i32) -> i32 {
+    if layout == CUBEMAP_LAYOUT_LINE_VERTICAL { return width }
+    if layout == CUBEMAP_LAYOUT_LINE_HORIZONTAL { return width/6 }
+    if layout == CUBEMAP_LAYOUT_CROSS_THREE_BY_FOUR { return width/3 }
+    if layout == CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE || layout == CUBEMAP_LAYOUT_PANORAMA { return width/4 }
+    0
+}
+
+// rlgl's required face order is +X, -X, +Y, -Y, +Z, -Z.
+priv fn cubemap_cell(layout: i32, face: u64) -> (i32, i32) {
+    if layout == CUBEMAP_LAYOUT_CROSS_THREE_BY_FOUR {
+        let cells: [(i32, i32); 6] = [(1, 1), (1, 3), (1, 0), (1, 2), (0, 1), (2, 1)]
+        return cells[face]
+    }
+    if layout == CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE {
+        let cells: [(i32, i32); 6] = [(2, 1), (0, 1), (1, 0), (1, 2), (1, 1), (3, 1)]
+        return cells[face]
+    }
+    if layout == CUBEMAP_LAYOUT_LINE_VERTICAL { (0, face.to_i32()) } else { (face.to_i32(), 0) }
+}
+
+priv fn cubemap_direction(face: u64, u: f32, v: f32) -> Vector3 {
+    match face {
+        0 => Vector3 { x: 1.0, y: -v, z: -u }
+        1 => Vector3 { x: -1.0, y: -v, z: u }
+        2 => Vector3 { x: u, y: 1.0, z: v }
+        3 => Vector3 { x: u, y: -1.0, z: -v }
+        4 => Vector3 { x: u, y: -v, z: 1.0 }
+        _ => Vector3 { x: -u, y: -v, z: -1.0 }
+    }
+}
+
+// Sample directly into the six output faces. The longitude wraps horizontally
+// and the latitude clamps at the poles.
+priv fn cubemap_panorama(image: Image, size: i32) -> Image needs { Backend } {
+    if !has_pixels(image) || size <= 0 || size > std.i32.MAX/6 { return empty_image() }
+    let faces = allocate_image(size, size*6, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if faces.data.is_empty() { return faces }
+    for i in 0..6 {
+        for y in 0..size {
+            let v = 2.0*(y.to_f32() + 0.5)/size.to_f32() - 1.0
+            for x in 0..size {
+                let u = 2.0*(x.to_f32() + 0.5)/size.to_f32() - 1.0
+                let d = vector3_normalize(cubemap_direction(i, u, v))
+                let longitude = std.f32.atan2(d.x, d.z)
+                let latitude = d.y.clamp(-1.0, 1.0).asin()
+                let ix = ((longitude/(2.0*PI) + 0.5)*image.width.to_f32()).to_i32_sat()%image.width
+                let iy = ((0.5 - latitude/PI)*image.height.to_f32()).to_i32_sat()
+                let sx = if ix < 0 { ix + image.width } else { ix }
+                let sy = std.num.clamp(iy, 0, image.height - 1)
+                let index = (i.to_i32()*size + y)*size + x
+                write_color(mut faces, index, read_color(image, sy*image.width + sx))
+            }
+        }
+    }
+    faces
+}
+
+priv fn cubemap_block(format: i32) -> i32 {
+    if format == PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA { return 8 }
+    if format >= PIXELFORMAT_COMPRESSED_DXT1_RGB { return 4 }
+    1
+}
+
+// Extract each provided mip level separately. A vertical stack of all the
+// base faces followed by the six smaller faces is the layout rlgl uploads.
+priv fn cubemap_pack(image: Image, layout: i32, size: i32) -> Image needs { Backend } {
+    // PVRTC blocks are twiddled across a full image and cannot be extracted
+    // by copying rows. Already packed PVRTC faces can use rl_load_texture_cubemap.
+    if image.format == PIXELFORMAT_COMPRESSED_PVRT_RGB || image.format == PIXELFORMAT_COMPRESSED_PVRT_RGBA {
+        return empty_image()
+    }
+    let block = cubemap_block(image.format)
+    if size <= 0 || size > std.i32.MAX/6 || size%block != 0 { return empty_image() }
+    let levels: i32 = 1
+    let side = size
+    while levels < image.mipmaps && side >= 2 && (side/2)%block == 0 {
+        side /= 2
+        levels += 1
+    }
+    let bytes = mip_bytes(size, size, image.format, levels)
+    if bytes == 0 || bytes > std.i32.MAX/6 || mip_bytes(image.width, image.height, image.format, levels) == 0 {
+        return empty_image()
+    }
+    let data = Vec.zeroed_u8((bytes*6).to_u64())
+    let src: u64 = 0
+    let dst: u64 = 0
+    let width = image.width
+    let height = image.height
+    side = size
+    for level in 0..levels {
+        let stride = get_pixel_data_size(width, block, image.format)
+        let row_bytes = get_pixel_data_size(side, block, image.format)
+        let rows = side/block
+        for face in 0..6 {
+            let cell = cubemap_cell(layout, face)
+            let first = cell.1*rows*stride + cell.0*row_bytes
+            for row in 0..rows {
+                let start = src + (first + row*stride).to_u64()
+                let n = row_bytes.to_u64()
+                if start + n > image.data.len() || dst + n > data.len() { return empty_image() }
+                data.copy_from_slice(dst, image.data, start, n)
+                dst += n
+            }
+        }
+        if level + 1 < levels {
+            src += get_pixel_data_size(width, height, image.format).to_u64()
+            width /= 2
+            height /= 2
+            side /= 2
+        }
+    }
+    if dst != data.len() { return empty_image() }
+    Image { data, width: size, height: 6*size, mipmaps: levels, format: image.format }
+}
+
+/// Upload a vertical or horizontal strip, a 3×4 or 4×3 cross, or a 2:1 panorama.
+/// Compressed faces must align with compression blocks. Panoramas use CPU pixels.
+pub fn load_texture_cubemap(image: Image, layout: i32) -> OwnedTexture needs { Backend } {
+    OwnedTexture { texture: upload_cubemap(image, layout) }
+}
+
+priv fn upload_cubemap(image: Image, layout: i32) -> Texture needs { Backend } {
+    if !is_image_valid(image) { return empty_texture() }
+    let detected = cubemap_layout(image.width, image.height)
+    if layout != CUBEMAP_LAYOUT_AUTO_DETECT && layout != detected { return empty_texture() }
+    let size = cubemap_size(image.width, detected)
+    if size == 0 { return empty_texture() }
+    let faces = if detected == CUBEMAP_LAYOUT_PANORAMA { cubemap_panorama(image, size) }
+        else { cubemap_pack(image, detected, size) }
+    if faces.data.is_empty() { return empty_texture() }
+    let id = rl_load_texture_cubemap(faces.data, size, faces.format, faces.mipmaps)
+    if id == 0 { return empty_texture() }
+    Texture { id, width: size, height: size, format: faces.format, mipmaps: faces.mipmaps }
+}

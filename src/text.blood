@@ -1,0 +1,203 @@
+// Adapted from rtext.c. Returned text and arrays belong to the caller.
+namespace raylib
+
+pub fn text_length(text: str) -> u32 { text.len().to_u32() }
+
+pub fn text_copy(mut dst: str, src: str) -> i32 {
+    dst = src.clone()
+    dst.len().to_i32()
+}
+
+pub fn text_is_equal(a: str, b: str) -> bool { a == b }
+
+pub fn text_find_index(text: str, search: str) -> i32 {
+    let i = text.find(search) catch { NotFound { .. } => return -1 }
+    i.to_i32()
+}
+
+/// Byte positions follow raylib. Never return an incomplete UTF-8 character.
+pub fn text_subtext(text: str, position: i32, length: i32) -> str {
+    if position < 0 || length <= 0 { return "" }
+    let i = position.to_u64()
+    if i >= text.len() || !text.is_char_boundary(i) { return "" }
+    let end = text.floor_char_boundary(std.num.min(text.len(), i + length.to_u64()))
+    text[i..end]
+}
+
+pub fn text_remove_spaces(text: str) -> str { text.replace(" ", "") }
+
+priv fn between(text: str, begin: str, end: str) -> Option<(u64, u64)> {
+    let first = text.find(begin) catch { NotFound { .. } => return .None }
+    let i = first + begin.len()
+    let last = text.find_from(end, i) catch { NotFound { .. } => return .None }
+    .Some((i, last))
+}
+
+pub fn get_text_between(text: str, begin: str, end: str) -> str {
+    let .Some((i, j)) = between(text, begin, end) else { return "" }
+    text[i..j]
+}
+
+pub fn text_replace(text: str, search: str, replacement: str) -> str {
+    if search.is_empty() { return text.clone() }
+    text.replace(search, replacement)
+}
+
+pub fn text_replace_alloc(text: str, search: str, replacement: str) -> str {
+    text_replace(text, search, replacement)
+}
+
+pub fn text_replace_between(text: str, begin: str, end: str, replacement: str) -> str {
+    let .Some((i, j)) = between(text, begin, end) else { return "" }
+    "${text[0..i]}$replacement${text[j..text.len()]}"
+}
+
+pub fn text_replace_between_alloc(text: str, begin: str, end: str, replacement: str) -> str {
+    text_replace_between(text, begin, end, replacement)
+}
+
+pub fn text_insert(text: str, insert: str, position: i32) -> str {
+    if position < 0 { return "" }
+    let i = std.num.min(position.to_u64(), text.len())
+    if !text.is_char_boundary(i) { return "" }
+    "${text[0..i]}$insert${text[i..text.len()]}"
+}
+
+pub fn text_insert_alloc(text: str, insert: str, position: i32) -> str {
+    text_insert(text, insert, position)
+}
+
+pub fn text_append(mut text: str, append: str, mut position: i32) {
+    if position < 0 || position.to_u64() > text.len() || !text.is_char_boundary(position.to_u64()) { return }
+    if position.to_u64() < text.len() { text = text[0..position.to_u64()].clone() }
+    text.push(append)
+    position = text.len().to_i32()
+}
+
+pub fn text_join(parts: [str], delimiter: str) -> str {
+    let result = ""
+    for i in 0..parts.len() {
+        if i > 0 { result.push(delimiter) }
+        result.push(parts[i])
+    }
+    result
+}
+
+pub fn text_split(text: str, delimiter: u8) -> Vec<str> {
+    if delimiter == 0 || delimiter >= 128 { return [text.clone()] }
+    text.split(std.text.from_scalar(delimiter.to_u32()))
+}
+
+pub fn load_text_lines(text: str) -> Vec<str> { text.split("\n") }
+
+pub fn unload_text_lines(move lines: Vec<str>) { lines.clear() }
+
+pub fn text_to_upper(text: str) -> str { std.text.ascii_upper_str(text) }
+
+pub fn text_to_lower(text: str) -> str { std.text.ascii_lower_str(text) }
+
+priv fn change_case(text: str, pascal: bool) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    let capitalize = pascal
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '_' && i > 0 {
+            capitalize = true
+            continue
+        }
+        bytes.push_byte(if capitalize { std.text.ascii_upper(c) }
+            else if i == 0 { std.text.ascii_lower(c) }
+            else { c })
+        capitalize = false
+    }
+    bytes.to_str() ?? ""
+}
+
+pub fn text_to_pascal(text: str) -> str { change_case(text, true) }
+
+pub fn text_to_camel(text: str) -> str { change_case(text, false) }
+
+pub fn text_to_snake(text: str) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    let separated = true
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == ' ' {
+            if !separated { bytes.push_byte('_') }
+            separated = true
+            continue
+        }
+        if !separated && std.text.is_ascii_upper(c) {
+            let prev = text.byte(i - 1)
+            let acronym = std.text.is_ascii_upper(prev) && i + 1 < text.len() && std.text.is_ascii_lower(text.byte(i + 1))
+            if acronym || std.text.is_ascii_lower(prev) { bytes.push_byte('_') }
+        }
+        bytes.push_byte(std.text.ascii_lower(c))
+        separated = c == '_'
+    }
+    bytes.to_str() ?? ""
+}
+
+@overflow(wrap)
+pub fn text_to_integer(text: str) -> i32 {
+    let negative = text.starts_with("-")
+    let i: u64 = if negative || text.starts_with("+") { 1 } else { 0 }
+    let value: i32 = 0
+    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) {
+        value = value*10 + (text.byte(i) - '0').to_i32()
+        i += 1
+    }
+    if negative { -value } else { value }
+}
+
+// Keep the first nine significant digits, then scale in powers of ten.
+pub fn text_to_float(text: str) -> f32 {
+    let negative = text.starts_with("-")
+    let i: u64 = if negative || text.starts_with("+") { 1 } else { 0 }
+    let digits: u32 = 0
+    let used: i32 = 0
+    let exponent: i64 = 0
+    let fractional = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '.' && !fractional {
+            fractional = true
+        } else if std.text.is_ascii_digit(c) {
+            if used < 9 {
+                digits = digits*10 + (c - '0').to_u32()
+                if digits > 0 { used += 1 }
+                if fractional { exponent -= 1 }
+            } else if !fractional { exponent += 1 }
+        } else { break }
+        i += 1
+    }
+    if i < text.len() && std.text.ascii_lower(text.byte(i)) == 'e' {
+        i += 1
+        let neg = i < text.len() && text.byte(i) == '-'
+        if neg || (i < text.len() && text.byte(i) == '+') { i += 1 }
+        let e: i64 = 0
+        while i < text.len() && std.text.is_ascii_digit(text.byte(i)) && e < 1000 {
+            e = e*10 + (text.byte(i) - '0').to_i64()
+            i += 1
+        }
+        exponent += if neg { -e } else { e }
+    }
+    let value = digits.to_f32()
+    if value != 0.0 {
+        while exponent > 10 && value < 3.4e38 {
+            value *= 1e10
+            exponent -= 10
+        }
+        while exponent < -10 && value > 0.0 {
+            value /= 1e10
+            exponent += 10
+        }
+        if exponent >= -10 && exponent <= 10 {
+            let power: f32 = 1.0
+            let count = if exponent < 0 { -exponent } else { exponent }
+            for _ in 0..count { power *= 10.0 }
+            if exponent < 0 { value /= power } else { value *= power }
+        }
+    }
+    if negative { -value } else { value }
+}

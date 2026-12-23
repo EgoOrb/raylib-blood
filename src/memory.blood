@@ -1,0 +1,35 @@
+namespace raylib
+
+/// The allocation is owned by the returned vector. New bytes are zeroed.
+pub fn mem_alloc(size: u32) -> Vec<u8> { Vec.zeroed_u8(size.to_u64()) }
+
+pub fn mem_realloc(move data: Vec<u8>, size: u32) -> Vec<u8> {
+    data.resize_u8(size.to_u64(), 0)
+    data
+}
+
+pub fn mem_free(move data: Vec<u8>) { let _ = move data }
+
+priv fn native_free(ptr: std.ffi.MutPtr<u8>) needs { Backend } {
+    if !ptr.is_null() { Backend.native_free(ptr) }
+}
+
+// Only use with a backend allocation and the byte count from its decoder.
+// The foreign allocation never escapes the package, even for empty output.
+priv fn take_native_bytes(ptr: std.ffi.MutPtr<u8>, count: i32) -> Vec<u8> needs { Backend } {
+    if ptr.is_null() { return [] }
+    defer native_free(ptr)
+    if count <= 0 { return [] }
+    let bytes = mem_alloc(count.to_u32())
+    Backend.copy_bytes(ptr, mut bytes)
+    bytes
+}
+
+test "resize preserves bytes and clears growth" {
+    let a: Vec<u8> = [2, 4]
+    let b = mem_realloc(move a, 4)
+    assert b.len() == 4 && b[1] == 4 && b[2] == 0
+    let c = mem_realloc(move b, 1)
+    assert c.len() == 1 && c[0] == 2
+    mem_free(move c)
+}

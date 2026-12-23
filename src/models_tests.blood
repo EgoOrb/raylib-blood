@@ -1,0 +1,259 @@
+namespace raylib
+
+test "model bounds combine meshes before applying translation" {
+    provide { Backend } {
+        let first = empty_mesh()
+        first.vertex_count = 2
+        first.data.vertices = [-1.0, 3.0, 2.0, 1.0, 2.0, -5.0]
+        let second = empty_mesh()
+        second.vertex_count = 1
+        second.data.vertices = [2.0, -7.0, 1.0]
+        let model = empty_model()
+        model.transform = matrix_translate(5.0, 0.0, 1.0)
+        model.meshes.push_linear(move first)
+        model.meshes.push_linear(move second)
+        defer unload_model(move model)
+        let bounds = get_model_bounding_box(model)
+        assert vector3_equals(bounds.min, Vector3 { x: 4.0, y: -7.0, z: -4.0 })
+        assert vector3_equals(bounds.max, Vector3 { x: 7.0, y: 3.0, z: 3.0 })
+        assert !is_model_valid(model)
+    }
+}
+
+test "model defaults and map assignment without a graphics context" {
+    provide { Backend } {
+        let model = load_model_from_mesh(empty_mesh())
+        defer unload_model(move model)
+        let map = model.materials[0].maps[MATERIAL_MAP_DIFFUSE.to_u64()]
+        assert color_is_equal(map.color, WHITE)
+        assert map.texture.width == 1
+        let texture = map.texture
+        texture.id = 202
+        set_material_texture(mut model.materials[0], MATERIAL_MAP_DIFFUSE, texture)
+        assert model.materials[0].maps[MATERIAL_MAP_DIFFUSE.to_u64()].texture.id == 202
+        set_model_mesh_material(mut model, 0, 1)
+        assert model.mesh_material[0] == 0
+        assert model.materials[0].owned_textures.len() == 0
+        let next = add_model_material(mut model, load_material_default())
+        set_model_mesh_material(mut model, 0, next)
+        assert model_material_indices(model)[0] == 1
+        assert !is_model_valid(model)
+    }
+}
+
+test "mesh generation covers winding, UV seams and index bounds" {
+    provide { Backend } {
+        let invalid_poly = gen_mesh_poly(2, 1.0)
+        assert invalid_poly.vertex_count == 0
+        unload_mesh(move invalid_poly)
+        let invalid_plane = gen_mesh_plane(1.0, 1.0, 256, 256)
+        assert invalid_plane.vertex_count == 0
+        unload_mesh(move invalid_plane)
+        let poly = mesh_polygon(4, 2.0)
+        defer unload_mesh(move poly)
+        assert poly.vertex_count == 12 && poly.triangle_count == 4
+        assert vector3_equals(mesh_vec3(poly.data.vertices, 2), Vector3 { x: 2.0, y: 0.0, z: 0.0 })
+        let plane = mesh_plane(10.0, 6.0, 4, 2)
+        defer unload_mesh(move plane)
+        assert plane.vertex_count == 15 && plane.triangle_count == 16
+        assert plane.data.indices[0] == 5 && plane.data.indices[1] == 1
+        let element = RL_DEFAULT_SHADER_ATTRIB_LOCATION_INDICES
+        assert valid_mesh_update(plane, element, [14, 0], 94)
+        assert !valid_mesh_update(plane, element, [15, 0], 94)
+        assert !valid_mesh_update(plane, element, [0, 0], 95)
+        assert !valid_mesh_update(plane, element, [0, 0], 1)
+        assert !valid_mesh_update(plane, element, [1], 0)
+        assert !valid_mesh_update(plane, -1, [0], 0)
+        assert !valid_mesh_update(plane, 0, [0], -1)
+        assert vector3_equals(mesh_vec3(plane.data.vertices, 14), Vector3 { x: 5.0, y: 0.0, z: 3.0 })
+        let cube = mesh_cube(2.0, 4.0, 6.0)
+        defer unload_mesh(move cube)
+        assert cube.vertex_count == 24 && cube.triangle_count == 12
+        assert vector3_equals(mesh_vec3(cube.data.vertices, 0), mesh_vec3(cube.data.vertices, 15))
+        assert !vector3_equals(mesh_vec3(cube.data.normals, 0), mesh_vec3(cube.data.normals, 15))
+        for tri in 0..12 {
+            let i = cube.data.indices[tri * 3].to_u64()
+            let j = cube.data.indices[tri * 3 + 1].to_u64()
+            let k = cube.data.indices[tri * 3 + 2].to_u64()
+            let a = mesh_vec3(cube.data.vertices, i)
+            let b = vector3_subtract(mesh_vec3(cube.data.vertices, j), a)
+            let c = vector3_subtract(mesh_vec3(cube.data.vertices, k), a)
+            assert vector3_dot_product(vector3_cross_product(b, c), mesh_vec3(cube.data.normals, i)) > 0.0
+        }
+    }
+}
+
+test "animation samples fractional frames and skins vertices and normals" {
+    provide { Backend } {
+        let mesh = empty_mesh()
+        mesh.vertex_count = 1
+        mesh.data.vertices = [1.0, 0.0, 0.0]
+        mesh.data.normals = [1.0, 0.0, 0.0]
+        mesh.data.bone_weights = [1.0, 0.0, 0.0, 0.0]
+        mesh.data.bone_indices = [0, 0, 0, 0]
+        let model = empty_model()
+        model.meshes.push_linear(move mesh)
+        let bind = identity_pose()
+        let bone = BoneInfo { name: [0; 32], parent: -1 }
+        assert set_model_skeleton(mut model, [bone], [bind])
+        assert !set_model_skeleton(mut model, [bone], [])
+        assert model_bones(model).len() == 1
+        defer unload_model(move model)
+
+        let target = bind
+        target.translation.y = 4.0
+        target.scale.x = 3.0
+        let anim = animation_from_poses("demo", 1, [bind, target])
+        assert animation_name(anim) == "demo"
+        assert animation_frame_count(animation_from_poses("short", 2, [bind])) == 0
+        assert animation_frame_count(anim) == 2 && animation_bone_count(anim) == 1
+        assert animation_pose(anim, 2).len() == 0
+        assert animation_pose(anim, 1)[0].translation.y == 4.0
+        assert is_model_animation_valid(model, anim)
+        update_model_animation(mut model, anim, 2.5)
+        let updated = model.meshes[0]
+        assert vector3_equals(mesh_vec3(updated.anim_vertices, 0), Vector3 { x: 2.0, y: 2.0, z: 0.0 })
+        assert float_equals(updated.anim_normals[0], 0.5)
+        assert float_equals(model.bone_matrices[0].m13, 2.0)
+        update_model_animation_ex(mut model, anim, 0.0, anim, 1.0, 0.25)
+        assert float_equals(model.current_pose[0].translation.y, 1.0)
+        assert float_equals(model.meshes[0].anim_vertices[0], 1.5)
+        update_model_animation_ex(mut model, anim, 0.0, anim, 1.0, -0.5)
+        assert float_equals(model.current_pose[0].translation.y, 1.0)
+        let clips: Vec<ModelAnimation> = [anim]
+        unload_model_animations(move clips)
+    }
+}
+
+test "mesh tangents preserve UV handedness and handle degenerate triangles" {
+    provide { Backend } {
+        let mesh = mesh_plane(2.0, 2.0, 1, 1)
+        gen_mesh_tangents(mut mesh)
+        for i in 0..4 {
+            assert float_equals(mesh.data.tangents[4 * i], 1.0)
+            assert float_equals(mesh.data.tangents[4 * i + 3], -1.0)
+        }
+        for i in 0..8 { mesh.data.texcoords[i] = 0.0 }
+        gen_mesh_tangents(mut mesh)
+        defer unload_mesh(move mesh)
+        assert float_equals(mesh.data.tangents[0], -1.0)
+        assert float_equals(mesh.data.tangents[3], 1.0)
+    }
+}
+
+test "parametric meshes preserve cap UVs and reject overflowing 16 bit indices" {
+    provide { Backend } {
+        let invalid_sphere = gen_mesh_sphere(1.0, 256, 256)
+        assert invalid_sphere.vertex_count == 0
+        unload_mesh(move invalid_sphere)
+        let invalid_cone = gen_mesh_cone(2.0, 3.0, 2)
+        assert invalid_cone.vertex_count == 0
+        unload_mesh(move invalid_cone)
+        let cylinder = mesh_capped_surface(2.0, 3.0, 6, false)
+        defer unload_mesh(move cylinder)
+        assert cylinder.triangle_count == 6 * 18
+        let top = 6 * 16 * 3
+        assert float_equals(mesh_vec3(cylinder.data.vertices, top).y, 3.0)
+        assert vector2_equals(mesh_vec2(cylinder.data.texcoords, top), vector2_zero())
+        let bottom = top + 6 * 3
+        assert float_equals(mesh_vec3(cylinder.data.vertices, bottom).y, 0.0)
+        assert vector2_equals(mesh_vec2(cylinder.data.texcoords, bottom), Vector2 { x: 0.95, y: 0.95 })
+    }
+}
+
+test "height and cubic maps use pixel intensities, winding and visible walls" {
+    provide { Backend } {
+        let data: Vec<u8> = [255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255]
+        let map = Image { width: 2, height: 2, data, mipmaps: 1, format: PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+        let size = Vector3 { x: 4.0, y: 3.0, z: 2.0 }
+        let height = mesh_heightmap(map, size)
+        defer unload_mesh(move height)
+        assert height.triangle_count == 2 && height.vertex_count == 6
+        assert vector3_equals(mesh_vec3(height.data.vertices, 5), Vector3 { x: 4.0, y: 1.0, z: 2.0 })
+        assert mesh_vec3(height.data.normals, 0).y > 0.0
+        assert vector2_equals(mesh_vec2(height.data.texcoords, 5), vector2_one())
+        let walls = mesh_cubicmap(map, size)
+        defer unload_mesh(move walls)
+        assert walls.triangle_count == 22 && walls.vertex_count == 66
+        assert vector3_equals(mesh_vec3(walls.data.vertices, 0), Vector3 { x: -2.0, y: 3.0, z: -1.0 })
+        assert float_equals(mesh_vec3(walls.data.normals, 54).y, -1.0)
+        assert float_equals(mesh_vec3(walls.data.normals, 60).y, 1.0)
+    }
+}
+
+test "unsupported files yield a releasable empty model and empty materials and animations" {
+    provide { Backend } {
+        let model = load_model("asset.unknown")
+        defer unload_model(move model)
+        assert !is_model_valid(model)
+        assert model_meshes(model).len() == 0 && model_materials(model).len() == 1
+        assert model.transform.m0 == 1.0 && model.transform.m15 == 1.0
+        let materials = load_materials("asset.unknown")
+        assert materials.len() == 0
+        unload_materials(move materials)
+        let animations = load_model_animations("asset.unknown")
+        assert animations.len() == 0
+    }
+}
+
+test "OBJ and C mesh exports preserve indices, attribute widths and precision" {
+    provide { Backend } {
+        let plane = mesh_plane(2.0, 4.0, 1, 1)
+        defer unload_mesh(move plane)
+        let obj = mesh_obj(plane)
+        assert obj.contains("v -1.000000 0.000000 -2.000000\n")
+        assert obj.contains("vn 0.0000 1.0000 0.0000\n")
+        assert obj.contains("f 3/3/3 2/2/2 1/1/1\n")
+        let code = mesh_header(plane, "GROUND")
+        assert code.contains("#define GROUND_VERTEX_COUNT    4\n")
+        assert code.contains("static float GROUND_VERTEX_DATA[12] = { -1.000f,\n")
+        assert code.contains("static unsigned short GROUND_INDEX_DATA[6] = { 2,\n1, 0, 2, 3, 1 };")
+        assert !code.contains("GROUND_TANGENT_DATA")
+        assert !export_mesh(plane, "ground.raw")
+        let poly = mesh_polygon(3, 1.0)
+        defer unload_mesh(move poly)
+        assert mesh_obj(poly).contains("f 4/4/4 5/5/5 6/6/6\n")
+    }
+}
+
+test "the mesh constructor rejects incomplete attributes and triangle lists" {
+    provide { Backend } {
+        let vertices: Vec<f32> = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        let short_uv = mesh_from_data(MeshData { vertices: vertices.clone(), texcoords: [0.0, 1.0] })
+        defer unload_mesh(move short_uv)
+        assert mesh_vertex_count(short_uv) == 0
+        let short_indices = mesh_from_data(MeshData { vertices: vertices.clone(), indices: [1, 2] })
+        defer unload_mesh(move short_indices)
+        assert mesh_triangle_count(short_indices) == 0
+        let unpaired = mesh_from_data(MeshData { vertices, bone_indices: Vec.zeroed_u8(12) })
+        defer unload_mesh(move unpaired)
+        assert mesh_vertex_count(unpaired) == 0
+    }
+}
+
+test "model and material data survive release of their native decoders" {
+    provide { std.sys.Host, Backend } {
+        let dir = std.r#test.TempDir.with_prefix("raylib-model-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("triangle.obj")?
+        let library = dir.join("triangle.mtl")?
+        assert save_file_text(path, "o tri\nv 0 0 0\nv 2 0 0\nv 0 3 0\nf 1 2 3\n")
+        let model = load_model(path)
+        defer unload_model(move model)
+        assert model_meshes(model).len() == 1
+        let meshes = model_meshes(model)
+        assert mesh_vertex_count(meshes[0]) == 3 && mesh_triangle_count(meshes[0]) == 1
+        assert mesh_data(meshes[0]).vertices[3] == 2.0
+        assert get_mesh_bounding_box(meshes[0]).max.y == 3.0
+        assert model_materials(model).len() == 1 && model_material_indices(model)[0] == 0
+        assert material_maps(model_materials(model)[0])[0].color.a == 255
+
+        assert save_file_text(library, "newmtl red\nKd 1.0 0.0 0.0\nNs 4.0\nnewmtl green\nKd 0.0 1.0 0.0\n")
+        let materials = load_materials(library)
+        assert materials.len() == 2
+        assert material_maps(materials[0])[0].color.r == 255
+        assert material_maps(materials[0])[MATERIAL_MAP_NORMAL.to_u64()].value == 4.0
+        assert material_maps(materials[1])[0].color.g == 255
+        unload_materials(move materials)
+    }
+}

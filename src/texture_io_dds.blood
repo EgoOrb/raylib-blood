@@ -1,0 +1,79 @@
+// DDS loader adapted from raylib's external/rltexgpu.h. See LICENSE.
+namespace raylib
+
+priv fn dds_word(header: [u8], at: u64) -> u32 {
+    header[at].to_u32() | (header[at + 1].to_u32() << 8) |
+        (header[at + 2].to_u32() << 16) | (header[at + 3].to_u32() << 24)
+}
+
+priv fn dds_format(header: [u8]) -> i32 {
+    let flags = dds_word(header, 80)
+    let bits = dds_word(header, 88)
+    if flags == 0x40 {
+        if bits == 16 { return PIXELFORMAT_UNCOMPRESSED_R5G6B5 }
+        if bits == 24 { return PIXELFORMAT_UNCOMPRESSED_R8G8B8 }
+    } else if flags == 0x41 {
+        if bits == 32 { return PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+        if bits == 16 {
+            let alpha = dds_word(header, 104)
+            if alpha == 0x8000 { return PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 }
+            if alpha == 0xf000 { return PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 }
+        }
+    } else if flags == 4 || flags == 5 {
+        // DDS four-character codes are stored little-endian.
+        let code = dds_word(header, 84)
+        if code == 0x31545844 { // DXT1
+            if flags == 4 { return PIXELFORMAT_COMPRESSED_DXT1_RGB }
+            return PIXELFORMAT_COMPRESSED_DXT1_RGBA
+        }
+        if code == 0x33545844 { return PIXELFORMAT_COMPRESSED_DXT3_RGBA }
+        if code == 0x35545844 { return PIXELFORMAT_COMPRESSED_DXT5_RGBA }
+    }
+    0
+}
+
+priv fn dds_channels(mut data: [u8], format: i32) {
+    let size = data.len()
+    if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 {
+        // DirectX ARGB words have the byte order BGRA.
+        for pixel in 0..(size/4) {
+            let i = pixel*4
+            let blue = data[i]
+            data[i] = data[i + 2]
+            data[i + 2] = blue
+        }
+    } else if format == PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 || format == PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 {
+        // Move the high alpha bits to the low end of each packed word.
+        for i in 0..(size/2) {
+            let c = data[2*i].to_u16() | (data[2*i + 1].to_u16() << 8)
+            let rgba = if format == PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 { (c << 1) | (c >> 15) }
+                else { (c << 4) | (c >> 12) }
+            data[2*i] = (rgba & 255).to_u8()
+            data[2*i + 1] = (rgba >> 8).to_u8()
+        }
+    }
+}
+
+// Read a fixed header first. Validate the entire mip chain before touching
+// the payload, including the final compressed blocks of small mip levels.
+priv fn decode_dds(bytes: [u8]) -> Image {
+    if bytes.len() < 128 { return empty_image() }
+    let header = bytes[..128]
+    if dds_word(header, 0) != 0x20534444 || dds_word(header, 4) != 124 || dds_word(header, 76) != 32 {
+        return empty_image()
+    }
+    let format = dds_format(header)
+    let w = dds_word(header, 16)
+    let h = dds_word(header, 12)
+    let mips = std.num.max(1, dds_word(header, 28))
+    if format == 0 || w > 2147483647 || h > 2147483647 || mips > 32 { return empty_image() }
+    let width = w.to_i32()
+    let height = h.to_i32()
+    let mipmaps = mips.to_i32()
+    let size = mip_bytes(width, height, format, mipmaps)
+    if size <= 0 || size.to_u64() > bytes.len() - 128 { return empty_image() }
+    let data = Vec.zeroed_u8(size.to_u64())
+    data.copy_from_slice(0, bytes, 128, size.to_u64())
+    dds_channels(mut data, format)
+    Image { data, width, height, format, mipmaps }
+}

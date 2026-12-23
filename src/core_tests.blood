@@ -1,0 +1,103 @@
+namespace raylib
+
+test "touch and mouse transitions are independent" {
+    let b = ButtonState { now: 1, before: 1, touch: 0, previous_touch: 1, repeat: 0 }
+    assert released(b) && down(b) && !pressed(b)
+    b.touch = 1
+    b.previous_touch = 0
+    assert !released(b) && down(b) && pressed(b)
+}
+
+test "invalid inputs are neither up nor down" {
+    provide { Backend } {
+        assert !is_key_up(-1) && !is_key_down(-1) && !is_key_pressed(512)
+        assert !is_mouse_button_up(-1) && !is_mouse_button_down(8)
+        assert !is_gamepad_button_up(-1, -1) && !is_gamepad_button_down(4, 33)
+    }
+}
+
+test "stereo eye offsets and centers are symmetric" {
+    provide { Backend } {
+        let config = load_vr_stereo_config(VrDeviceInfo {
+            h_resolution: 1920, v_resolution: 1080
+            h_screen_size: 0.125, v_screen_size: 0.070
+            eye_to_screen_distance: 0.041, lens_separation_distance: 0.060
+            interpupillary_distance: 0.064
+            lens_distortion_values: [1.0, 0.22, 0.24, 0.0]
+            chroma_ab_correction: [1.0, 0.0, 1.0, 0.0]
+        })
+        assert config.view_offset[0].m12 == 0.032
+        assert config.view_offset[1].m12 == -0.032
+        assert float_equals(config.left_lens_center[0] + config.right_lens_center[0], 1.0)
+    }
+}
+
+test "one-frame tap, double tap, swipe, drag, hold and pinch" {
+    provide { Backend } {
+        assert std.mem.size_of<GestureState>() == Backend.gesture_size().to_u64()
+        let s = Backend.gestures()
+        s.input.point_count = 1
+        s.input.touch_state[0] = TOUCH_ACTION_DOWN
+        s.update(1.0)
+        s.input.touch_state[0] = TOUCH_ACTION_UP
+        s.update(1.05)
+        assert s.current == GESTURE_TAP
+        s.input.touch_state[0] = TOUCH_ACTION_DOWN
+        s.update(1.1)
+        s.input.touch_state[0] = TOUCH_ACTION_UP
+        s.update(1.15)
+        assert s.current == GESTURE_DOUBLETAP
+        s.update(1.2)
+        assert s.current == GESTURE_NONE
+        s.input.touch_state[0] = TOUCH_ACTION_DOWN
+        s.update(2.0)
+        s.input.position[0].x = 0.4
+        s.input.touch_state[0] = TOUCH_ACTION_UP
+        s.update(2.1)
+        assert s.current == GESTURE_SWIPE_RIGHT
+        s.input.touch_state[0] = TOUCH_ACTION_DOWN
+        s.update(3.0)
+        s.update(3.7)
+        assert s.current == GESTURE_HOLD
+        s.input.position[0].x = 0.1
+        s.update(3.8)
+        assert s.current == GESTURE_DRAG
+        s.input.point_count = 2
+        s.input.touch_state[1] = TOUCH_ACTION_DOWN
+        s.input.position[1].x = 0.3
+        s.update(4.0)
+        s.input.position[1].x = 0.2
+        s.update(4.1)
+        assert s.current == GESTURE_PINCH_IN
+        s.input.position[1].x = 0.6
+        s.update(4.2)
+        assert s.current == GESTURE_PINCH_OUT
+    }
+}
+
+test "reference random values and no-repeat sequence with a shared seed" {
+    provide { Backend } {
+        let old = Backend.random_state()
+        defer Backend.store_random(move old)
+        set_random_seed(12345)
+        let values: [i32; 8] = [-194, 82, 34, 252, -402, 181, -244, -374]
+        for x in values { assert get_random_value(300, -500) == x }
+        let seq = load_random_sequence(11, -5, 5)
+        defer unload_random_sequence(move seq)
+        assert !seq.is_empty()
+        let expected: [i32; 11] = [-4, 1, -1, 0, -2, 4, -3, 2, -5, 3, 5]
+        for i in 0..11 { assert seq[i] == expected[i] }
+        assert load_random_sequence(12, -5, 5).is_empty()
+        assert get_random_value(32, 32) == 32
+        let _ = get_random_value(std.i32.MIN, std.i32.MAX)
+    }
+}
+
+test "fps history rolls over after 30 samples and ignores closely spaced frames" {
+    let samples = FpsHistory { index: 0, count: 0, history: [0.0; 30], average: 0.0, last: 0.0 }
+    assert sample_fps(mut samples, 0.0, 0.0) == 0
+    assert sample_fps(mut samples, 1.0/60.0, 1.0) == 60
+    assert sample_fps(mut samples, 1.0, 1.001) == 60
+    for i in 2..32 { let _ = sample_fps(mut samples, 1.0/25.0, i.to_f64()) }
+    assert sample_fps(mut samples, 1.0/25.0, 32.0) == 25
+}

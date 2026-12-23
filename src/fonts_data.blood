@@ -1,0 +1,83 @@
+// Adapted from raylib's rtext.c. See LICENSE.
+namespace raylib
+
+priv fn sfnt_word(data: [u8], i: u64) -> u64 {
+    (data[i].to_u64() << 24) | (data[i + 1].to_u64() << 16) | (data[i + 2].to_u64() << 8) | data[i + 3].to_u64()
+}
+
+// stb_truetype has no length argument. Check the directory and table extents
+// before creating a native context. As in raylib, fonts must be trusted.
+priv fn has_font_tables(data: [u8]) -> bool {
+    if data.len() < 12 || data.len() >= 2147483647 { return false }
+    let count = data[4].to_u64()*256 + data[5].to_u64()
+    if count == 0 || count > (data.len() - 12)/16 { return false }
+    for i in 0..count {
+        let start = sfnt_word(data, 20 + i*16)
+        let size = sfnt_word(data, 24 + i*16)
+        if start + size > data.len() { return false }
+    }
+    true
+}
+
+priv fn space_glyph(cp: i32) -> bool {
+    cp == 0x20 || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) ||
+        cp == 0x202f || cp == 0x205f || cp == 0x3000
+}
+
+priv fn raster_glyph(info: std.ffi.MutPtr<u8>, index: i32, cp: i32, scale: f32, baseline: i32, size: i32, kind: i32) -> GlyphInfo needs { Backend } {
+    let w: i32 = 0
+    let h: i32 = 0
+    let x: i32 = 0
+    let y: i32 = 0
+    let bitmap: Option<std.ffi.MutPtr<u8>> = .None
+    if kind == FONT_DEFAULT || kind == FONT_BITMAP {
+        bitmap = Backend.ttf_bitmap(info, scale, index, mut w, mut h, mut x, mut y)
+    } else if kind == FONT_SDF && cp != 32 {
+        // Four pixels of padding, a midpoint contour and 64 intensity steps per pixel.
+        bitmap = Backend.ttf_sdf(info, scale, index, 4, 128, 64.0, mut w, mut h, mut x, mut y)
+    }
+    let image = empty_image()
+    let advance: i32 = 0
+    if bitmap.is_some() || space_glyph(cp) {
+        advance = (Backend.ttf_advance(info, index).to_f32()*scale).to_i32_sat()
+    }
+    if bitmap is .Some(ptr) {
+        let length = get_pixel_data_size(w, h, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE)
+        let data = take_native_bytes(ptr, length)
+        if kind == FONT_BITMAP {
+            for b in mut data { b = if b < 80 { 0 } else { 255 } }
+        }
+        image = image_from_bytes(move data, w, h, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1)
+        y += baseline
+    }
+    if space_glyph(cp) {
+        advance = std.num.max(0, advance)
+        image = if advance > 0 { gen_image_text(advance, size, "") }
+        else { Image { data: [], width: 0, height: size, mipmaps: 1, format: PIXELFORMAT_UNCOMPRESSED_GRAYSCALE } }
+    }
+    GlyphInfo { value: cp, offset_x: x, offset_y: y, advance_x: advance, image }
+}
+
+/// Rasterize the requested TTF/OTF glyphs in order. An empty slice selects printable
+/// ASCII. The vector length counts only the requested glyphs available in the font.
+pub fn load_font_data(file_data: [u8], font_size: i32, codepoints: [i32], r#type: i32) -> Vec<GlyphInfo> needs { Backend } {
+    if font_size <= 0 || font_size > 32768 || !has_font_tables(file_data) { return [] }
+    if r#type != FONT_DEFAULT && r#type != FONT_BITMAP && r#type != FONT_SDF { return [] }
+    let count = if codepoints.len() == 0 { 95 } else { codepoints.len() }
+    if count > 2147483646/std.mem.size_of<GlyphInfo>() { return [] }
+    let .Some(info) = Backend.ttf_open(file_data) else { return [] }
+    defer native_free(info)
+    let ascent: i32 = 0
+    let scale = Backend.ttf_scale(info, font_size.to_f32(), mut ascent)
+    if scale <= 0.0 { return [] }
+    let baseline = (ascent.to_f32()*scale).to_i32_sat()
+    let glyphs: Vec<GlyphInfo> = Vec.with_capacity(count)
+    for i in 0..count {
+        let cp = if codepoints.len() == 0 { i.to_i32() + 32 } else { codepoints[i] }
+        if cp < 0 || cp > 0x10ffff { continue }
+        let index = Backend.ttf_index(info, cp)
+        if index <= 0 { continue }
+        glyphs.push(raster_glyph(info, index, cp, scale, baseline, font_size, r#type))
+    }
+    glyphs
+}

@@ -1,0 +1,59 @@
+namespace raylib
+
+priv extern service AudioReference {
+    @c_symbol("ref_fill")
+    fn fill() -> std.ffi.CFn<fn(mut [u8]) -> ()>
+    @c_symbol("ref_process")
+    fn process() -> std.ffi.CFn<fn(mut [f32]) -> ()>
+    @c_symbol("ref_mix")
+    fn mix() -> std.ffi.CFn<fn(mut [f32]) -> ()>
+    fn seen(bit: u32) = "ref_audio_seen"
+    fn mask() -> u32 = "ref_audio_mask"
+}
+
+@c_fn("ref_fill")
+priv fn fill_frames(mut samples: [u8]) {
+    for i in 0..samples.len() { samples[i] = 0 }
+    if samples.len() > 0 && samples.len()%2 == 0 {
+        provide { AudioReference } { AudioReference.seen(1) }
+    }
+}
+
+@c_fn("ref_process")
+priv fn process_frames(mut samples: [f32]) {
+    if samples.len() > 0 && samples.len()%2 == 0 {
+        samples[samples.len() - 1] = 0.0
+        provide { AudioReference } { AudioReference.seen(2) }
+    }
+}
+
+@c_fn("ref_mix")
+priv fn mix_frames(mut samples: [f32]) {
+    if samples.len() > 0 && samples.len()%2 == 0 {
+        samples[0] = 0.0
+        provide { AudioReference } { AudioReference.seen(4) }
+    }
+}
+
+test "audio callbacks receive bounded PCM and stereo slices on the mixer thread" {
+    provide { AudioReference, Backend } {
+        init_audio_device()
+        defer close_audio_device()
+        assert is_audio_device_ready()
+        let stream = load_audio_stream(22050, 16, 1)
+        defer unload_audio_stream(move stream)
+        assert set_audio_stream_callback(stream, .Some(AudioReference.fill()))
+        assert attach_audio_stream_processor(stream, AudioReference.process())
+        assert attach_audio_mixed_processor(AudioReference.mix())
+        play_audio_stream(stream)
+        for i in 0..100 {
+            if AudioReference.mask() == 7 { break }
+            wait_time(0.01)
+        }
+        stop_audio_stream(stream)
+        assert detach_audio_mixed_processor(AudioReference.mix())
+        assert detach_audio_stream_processor(stream, AudioReference.process())
+        assert set_audio_stream_callback(stream, .None)
+        assert AudioReference.mask() == 7
+    }
+}

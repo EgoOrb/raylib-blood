@@ -1,0 +1,18 @@
+namespace raylib
+
+// Preserve C's first-NUL semantics without exposing temporary pointers.
+priv fn as_cstr(text: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    let end = std.bytes.find_byte(text, 0, text.len(), 0)
+    std.ffi.CStr.from_str(text[0..end]) ?? c""
+}
+
+priv fn optional_cstr(text: Option<str>) -> Option<std.ffi.CStr> needs { std.mem.Arena } {
+    if text is .Some(s) { return .Some(as_cstr(s)) }
+    .None
+}
+
+priv fn from_cstr(text: Option<std.ffi.CStr>) -> str {
+    let .Some(s) = text else { return "" }
+    s.to_str() ?? ""
+}
+

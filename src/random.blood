@@ -1,0 +1,77 @@
+// Ported from raylib's rprand.h. SplitMix64 and xoshiro128** are by
+// Sebastiano Vigna and David Blackman (public domain).
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct RandomState {
+    a: u32
+    b: u32
+    c: u32
+    d: u32
+}
+
+@overflow(wrap)
+priv fn splitmix(mut seed: u64) -> u64 {
+    seed += 0x9e3779b97f4a7c15
+    let x = seed
+    x = (x ^ (x >> 30))*0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27))*0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+pub fn set_random_seed(seed: u32) needs { Backend } {
+    let n = seed.to_u64()
+    let a = (splitmix(mut n) & 0xffffffff).to_u32()
+    let b = (splitmix(mut n) >> 32).to_u32()
+    let c = (splitmix(mut n) & 0xffffffff).to_u32()
+    let d = (splitmix(mut n) >> 32).to_u32()
+    let state = RandomState { a, b, c, d }
+    Backend.store_random(move state)
+}
+
+@overflow(wrap)
+priv fn xoshiro(mut s: RandomState) -> u32 {
+    let x = s.b*5
+    let out = ((x << 7) | (x >> 25))*9
+    let t = s.b << 9
+    s.c = s.c ^ s.a
+    s.d = s.d ^ s.b
+    s.b = s.b ^ s.c
+    s.a = s.a ^ s.d
+    s.c = s.c ^ t
+    s.d = (s.d << 11) | (s.d >> 21)
+    out
+}
+
+priv fn random_between(mut state: RandomState, lo: i32, hi: i32) -> i32 {
+    let span = hi.to_i64() - lo.to_i64() + 1
+    (lo.to_i64() + xoshiro(mut state).to_i64()%span).to_i32()
+}
+
+pub fn get_random_value(min: i32, max: i32) -> i32 needs { Backend } {
+    let state = Backend.random_state()
+    let value = random_between(mut state, std.num.min(min, max), std.num.max(min, max))
+    Backend.store_random(move state)
+    value
+}
+
+/// Draw without replacement. A set preserves the reference generator's
+/// draw order while avoiding a linear scan for each candidate.
+pub fn load_random_sequence(count: u32, min: i32, max: i32) -> Vec<i32> needs { Backend } {
+    let lo = std.num.min(min, max)
+    let hi = std.num.max(min, max)
+    if count.to_i64() > hi.to_i64() - lo.to_i64() + 1 || count > std.u32.MAX/4 {
+        return []
+    }
+    let seq: Vec<i32> = Vec.with_capacity(count.to_u64())
+    let state = Backend.random_state()
+    let seen: Set<i32> = Set.new()
+    while seen.len() < count.to_u64() {
+        let n = random_between(mut state, lo, hi)
+        if seen.insert(n) { seq.push(n) }
+    }
+    Backend.store_random(move state)
+    seq
+}
+
+pub fn unload_random_sequence(move seq: Vec<i32>) { let _ = move seq }

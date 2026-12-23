@@ -1,0 +1,90 @@
+// Ported from raudio.c. PCM is interleaved, with one sample per channel per frame.
+namespace raylib
+
+pub struct Wave {
+    priv frame_count: u32
+    priv sample_rate: u32
+    priv sample_size: u32
+    priv channels: u32
+    priv data: Vec<u8>
+}
+
+priv fn empty_wave() -> Wave {
+    Wave { frame_count: 0, sample_rate: 0, sample_size: 0, channels: 0, data: [] }
+}
+
+/// Take a complete set of 8-bit unsigned, 16-bit signed or 32-bit floating-point frames.
+pub fn wave_from_bytes(move data: Vec<u8>, sample_rate: u32, sample_size: u32, channels: u32) -> Wave {
+    if sample_rate == 0 || channels == 0 || channels > 254 || sample_format(sample_size) == 0 { return empty_wave() }
+    let stride = channels.to_u64()*(sample_size/8).to_u64()
+    if data.is_empty() || data.len() > 2147483647 || data.len()%stride != 0 { return empty_wave() }
+    let frame_count = (data.len()/stride).to_u32()
+    Wave { frame_count, sample_rate, sample_size, channels, data }
+}
+
+pub fn wave_data(wave: Wave) -> [u8] { wave.data.view_of() }
+pub fn wave_frame_count(wave: Wave) -> u32 { wave.frame_count }
+pub fn wave_sample_rate(wave: Wave) -> u32 { wave.sample_rate }
+pub fn wave_sample_size(wave: Wave) -> u32 { wave.sample_size }
+pub fn wave_channels(wave: Wave) -> u32 { wave.channels }
+
+pub fn load_wave(file_name: str) -> Wave needs { Backend } {
+    load_wave_from_memory(get_file_extension(file_name), load_file_data(file_name))
+}
+
+pub fn load_wave_from_memory(file_type: str, file_data: [u8]) -> Wave needs { Backend } {
+    if file_data.is_empty() || file_data.len() > 2147483647 { return empty_wave() }
+    let w = provide { std.mem.Arena } {
+        Backend.decode_wave(as_cstr(file_type), file_data, file_data.len().to_i32())
+    }
+    let frames = w.frame_count.to_u64()*w.channels.to_u64()
+    if sample_format(w.sample_size) == 0 || frames > 2147483647/(w.sample_size/8).to_u64() {
+        native_free(w.data)
+        return empty_wave()
+    }
+    let data = take_native_bytes(w.data, (frames*(w.sample_size/8).to_u64()).to_i32())
+    wave_from_bytes(move data, w.sample_rate, w.sample_size, w.channels)
+}
+
+pub fn is_wave_valid(wave: Wave) -> bool {
+    if wave.frame_count == 0 || wave.sample_rate == 0 || wave.channels == 0 || wave.channels > 254 { return false }
+    if sample_format(wave.sample_size) == 0 { return false }
+    wave.data.len() == wave.frame_count.to_u64()*wave.channels.to_u64()*(wave.sample_size/8).to_u64()
+}
+
+pub fn unload_wave(move wave: Wave) { let _ = move wave }
+
+priv fn wave_range(w: Wave, start: u32, end: u32) -> Wave {
+    if !is_wave_valid(w) || start >= end || end > w.frame_count { return empty_wave() }
+    let stride = w.channels.to_u64()*(w.sample_size/8).to_u64()
+    let data = w.data.slice(start.to_u64()*stride, end.to_u64()*stride)
+    wave_from_bytes(move data, w.sample_rate, w.sample_size, w.channels)
+}
+
+pub fn wave_copy(wave: Wave) -> Wave { wave_range(wave, 0, wave.frame_count) }
+
+pub fn wave_crop(mut wave: Wave, init_frame: i32, final_frame: i32) {
+    if init_frame < 0 || final_frame <= init_frame { return }
+    let result = wave_range(wave, init_frame.to_u32(), final_frame.to_u32())
+    if is_wave_valid(result) { wave = move result }
+}
+
+pub fn load_wave_samples(wave: Wave) -> Vec<f32> {
+    if !is_wave_valid(wave) { return [] }
+    let count = wave.frame_count.to_u64()*wave.channels.to_u64()
+    let samples: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count {
+        if wave.sample_size == 8 {
+            samples.push((wave.data[i].to_f32() - 128.0)/128.0)
+        } else if wave.sample_size == 16 {
+            let word = std.bytes.load_u16_le(wave.data, 2*i).to_i32()
+            let signed = if word >= 32768 { word - 65536 } else { word }
+            samples.push(signed.to_f32()/32768.0)
+        } else {
+            samples.push(std.f32.from_bits(std.bytes.load_u32_le(wave.data, 4*i)))
+        }
+    }
+    samples
+}
+
+pub fn unload_wave_samples(move samples: Vec<f32>) { let _ = move samples }

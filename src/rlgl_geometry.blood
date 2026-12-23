@@ -1,0 +1,71 @@
+// Adapted from raylib's rlgl.h. See LICENSE.
+namespace raylib
+
+priv fn gl_float_attribute(index: i32, size: i32, stride: i32, offset: i32) needs { Backend } {
+    rl_enable_vertex_attribute(index.to_u32())
+    rl_set_vertex_attribute(index.to_u32(), size, RL_FLOAT, false, stride*4, offset*4)
+}
+
+// Utility meshes are drawn immediately in normalized device coordinates.
+// Their temporary VAO owns only attribute bindings, so free the VBO too.
+priv fn gl_draw_geometry(vertices: [f32], cube: bool) needs { Backend } {
+    let vao = rl_load_vertex_array()
+    if vao == 0 { return }
+    defer rl_unload_vertex_array(vao)
+    if !rl_enable_vertex_array(vao) { return }
+    defer rl_disable_vertex_array()
+    let vbo = Backend.gl_upload_floats(vertices, vertices.len().to_i32()*4, false)
+    if vbo == 0 { return }
+    defer rl_unload_vertex_buffer(vbo)
+    let stride: i32 = if cube { 8 } else { 5 }
+    gl_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION, 3, stride, 0)
+    if cube { gl_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL, 3, stride, 3) }
+    gl_float_attribute(RL_DEFAULT_SHADER_ATTRIB_LOCATION_TEXCOORD, 2, stride, stride - 2)
+    rl_disable_vertex_buffer()
+    if cube { rl_draw_vertex_array(0, 36) } else { Backend.gl_draw_strip(4) }
+}
+
+pub fn rl_load_draw_quad() needs { Backend } {
+    gl_draw_geometry([
+        -1.0,  1.0, 0.0, 0.0, 1.0,
+        -1.0, -1.0, 0.0, 0.0, 0.0,
+         1.0,  1.0, 0.0, 1.0, 1.0,
+         1.0, -1.0, 0.0, 1.0, 0.0
+    ], false)
+}
+
+priv fn gl_cube_vertices() -> [f32; 288] {
+    // Corner bits encode +X, +Y and +Z. This preserves the per-face winding
+    // and the different UV axes for the side, top and bottom faces.
+    let corners: [u8; 36] = [
+        0, 3, 1, 3, 0, 2, 4, 5, 7, 7, 6, 4,
+        6, 2, 0, 0, 4, 6, 7, 1, 3, 1, 7, 5,
+        0, 1, 5, 5, 4, 0, 2, 7, 3, 7, 2, 6
+    ]
+    let normals: [Vector3; 6] = [
+        Vector3 { x: 0.0, y: 0.0, z: -1.0 }, Vector3 { x: 0.0, y: 0.0, z: 1.0 },
+        Vector3 { x: -1.0, y: 0.0, z: 0.0 }, Vector3 { x: 1.0, y: 0.0, z: 0.0 },
+        Vector3 { x: 0.0, y: -1.0, z: 0.0 }, Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    ]
+    let vertices: [f32; 288] = [0.0; 288]
+    for i in 0..corners.len() {
+        let start = 8*i
+        let n = normals[i/6]
+        let x = (corners[i] & 1).to_f32()
+        let y = ((corners[i] >> 1) & 1).to_f32()
+        let z = ((corners[i] >> 2) & 1).to_f32()
+        vertices[start] = 2.0*x - 1.0
+        vertices[start + 1] = 2.0*y - 1.0
+        vertices[start + 2] = 2.0*z - 1.0
+        vertices[start + 3] = n.x
+        vertices[start + 4] = n.y
+        vertices[start + 5] = n.z
+        vertices[start + 6] = if n.x == 0.0 { x } else { y }
+        vertices[start + 7] = if n.z == 0.0 { 1.0 - z } else { y }
+    }
+    vertices
+}
+
+pub fn rl_load_draw_cube() needs { Backend } {
+    gl_draw_geometry(gl_cube_vertices(), true)
+}

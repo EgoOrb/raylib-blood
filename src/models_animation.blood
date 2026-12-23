@@ -1,0 +1,194 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+priv fn empty_animation() -> ModelAnimation { ModelAnimation {} }
+
+/// Build a clip from consecutive frames, one transform per bone in each frame.
+/// A partial frame, an invalid name or an empty skeleton returns an empty clip.
+pub fn animation_from_poses(name: str, bone_count: u32, move poses: Vec<Transform>) -> ModelAnimation {
+    let n = bone_count.to_u64()
+    if name.len() > 31 || name.contains("\0") || n == 0 || poses.is_empty() ||
+        poses.len() % n != 0 || poses.len() / n > std.i32.MAX.to_u64() { return empty_animation() }
+    let bytes: [u8; 32] = [0; 32]
+    for i in 0..name.len() { bytes[i] = name.byte(i) }
+    let keyframe_count = (poses.len() / n).to_i32()
+    ModelAnimation { name: bytes, bone_count, keyframe_count, keyframe_poses: poses }
+}
+
+/// Install a skeleton and reset the current pose and skinning matrices.
+/// Parent indices refer to the supplied bones. A root has parent -1.
+pub fn set_model_skeleton(mut model: Model, move bones: Vec<BoneInfo>, move bind_pose: Vec<Transform>) -> bool {
+    let n = bones.len()
+    if n != bind_pose.len() || n > std.i32.MAX.to_u64() { return false }
+    for i in 0..n {
+        let parent = bones[i].parent
+        if parent < -1 || parent >= n.to_i32() || parent == i.to_i32() { return false }
+    }
+    model.current_pose = bind_pose.clone()
+    model.bone_matrices = Vec.filled(n, matrix_identity())
+    model.skeleton = ModelSkeleton { bones, bind_pose }
+    true
+}
+
+pub fn animation_name(anim: ModelAnimation) -> str {
+    let n: u64 = 0
+    while n < anim.name.len() && anim.name[n] != 0 { n += 1 }
+    std.text.from_utf8_slice(anim.name[0..n]) ?? ""
+}
+
+pub fn animation_frame_count(anim: ModelAnimation) -> i32 { anim.keyframe_count }
+pub fn animation_bone_count(anim: ModelAnimation) -> u32 { anim.bone_count }
+
+pub fn animation_pose(anim: ModelAnimation, frame: u64) -> [Transform] {
+    if frame >= anim.keyframe_count.to_u64() { return anim.keyframe_poses[0..0] }
+    let stride = anim.bone_count.to_u64()
+    anim.keyframe_poses[frame*stride..(frame + 1)*stride]
+}
+
+pub fn is_model_animation_valid(model: Model, anim: ModelAnimation) -> bool {
+    model.skeleton.bones.len() == anim.bone_count.to_u64()
+}
+
+pub fn unload_model_animations(move animations: Vec<ModelAnimation>) {
+    let _ = move animations
+}
+
+@derive(Copy)
+priv struct PosePair {
+    first: u64
+    second: u64
+    blend: f32
+}
+
+// Each frame occupies a contiguous run of bone_count transforms.
+priv fn animation_frames(anim: ModelAnimation, frame: f32, blended: bool) -> Option<PosePair> {
+    if anim.keyframe_count <= 0 || !std.f32.is_finite(frame) { return .None }
+    let stride = anim.bone_count.to_u64()
+    if stride == 0 || anim.keyframe_poses.len() != anim.keyframe_count.to_u64()*stride { return .None }
+    let whole = frame.to_i32_sat()
+    let current = whole % anim.keyframe_count
+    if current < 0 { current += anim.keyframe_count }
+    let next = (current + 1) % anim.keyframe_count
+    // UpdateModelAnimationEx wraps the frame index before computing its fraction.
+    let base = if blended { current } else { whole }
+    .Some(PosePair {
+        first: current.to_u64()*stride, second: next.to_u64()*stride
+        blend: clamp(frame - base.to_f32(), 0.0, 1.0)
+    })
+}
+
+priv fn blend_transform(a: Transform, b: Transform, t: f32) -> Transform {
+    Transform {
+        translation: vector3_lerp(a.translation, b.translation, t)
+        rotation: quaternion_slerp(a.rotation, b.rotation, t)
+        scale: vector3_lerp(a.scale, b.scale, t)
+    }
+}
+
+priv fn sample_bone(anim: ModelAnimation, pair: PosePair, i: u64) -> Transform {
+    blend_transform(anim.keyframe_poses[pair.first + i], anim.keyframe_poses[pair.second + i], pair.blend)
+}
+
+priv fn pose_matrix(pose: Transform) -> Matrix {
+    let s = pose.scale
+    let t = pose.translation
+    let linear = matrix_multiply(matrix_scale(s.x, s.y, s.z), quaternion_to_matrix(pose.rotation))
+    matrix_multiply(linear, matrix_translate(t.x, t.y, t.z))
+}
+
+priv fn update_bone_matrices(mut model: Model, anim_a: ModelAnimation, a: PosePair,
+    anim_b: ModelAnimation, b: Option<PosePair>, blend: f32) {
+    for i in 0..model.skeleton.bones.len() {
+        let pose = sample_bone(anim_a, a, i)
+        if b is .Some(second) { pose = blend_transform(pose, sample_bone(anim_b, second, i), blend) }
+        let bind = pose_matrix(model.skeleton.bind_pose[i])
+        model.current_pose[i] = pose
+        model.bone_matrices[i] = matrix_multiply(matrix_invert(bind), pose_matrix(pose))
+    }
+}
+
+priv fn mesh_uses_bone_shader(model: Model, i: u64) -> bool {
+    if i >= model.mesh_material.len() { return false }
+    let index = model.mesh_material[i]
+    if index < 0 || index.to_u64() >= model.materials.len() { return false }
+    let shader = model.materials[index.to_u64()].shader
+    shader.id != 0 && shader.locs[SHADER_LOC_VERTEX_BONEIDS.to_u64()] != -1
+}
+
+priv fn skin_mesh(mut mesh: Mesh, matrices: [Matrix], normal_matrices: [Matrix]) needs { Backend } {
+    let count = mesh.vertex_count.to_u64() * 3
+    if mesh.anim_vertices.is_empty() { mesh.anim_vertices = Vec.filled(count, 0.0) }
+    if !mesh.data.normals.is_empty() && mesh.anim_normals.is_empty() {
+        mesh.anim_normals = Vec.filled(count, 0.0)
+    }
+    let changed = false
+    for v in 0..mesh.vertex_count.to_u64() {
+        let source = mesh_vec3(mesh.data.vertices, v)
+        let normal = if mesh.data.normals.is_empty() { vector3_zero() } else { mesh_vec3(mesh.data.normals, v) }
+        let position = vector3_zero()
+        let direction = vector3_zero()
+        for j in 0..4 {
+            let at = v * 4 + j
+            let weight = mesh.data.bone_weights[at]
+            if weight == 0.0 { continue }
+            let bone = mesh.data.bone_indices[at].to_u64()
+            if bone >= matrices.len() { continue }
+            let point = vector3_transform(source, matrices[bone])
+            position = vector3_add(position, vector3_scale(point, weight))
+            if !mesh.data.normals.is_empty() {
+                let transformed = vector3_transform(normal, normal_matrices[bone])
+                direction = vector3_add(direction, vector3_scale(transformed, weight))
+            }
+            changed = true
+        }
+        mesh_write_vec3(mut mesh.anim_vertices, v, position)
+        if !mesh.anim_normals.is_empty() { mesh_write_vec3(mut mesh.anim_normals, v, direction) }
+    }
+    if !changed || mesh.vao_id == 0 { return }
+    let position_id = mesh.vbo_id[RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION.to_u64()]
+    if position_id > 0 { Backend.model_update_floats(position_id, mesh.anim_vertices) }
+    let normal_id = mesh.vbo_id[RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL.to_u64()]
+    if !mesh.data.normals.is_empty() && normal_id > 0 { Backend.model_update_floats(normal_id, mesh.anim_normals) }
+}
+
+// CPU skinning is needed only for shaders that do not consume bone attributes.
+// Byte-sized bone indices limit the normal matrix cache to 256 entries.
+priv fn skin_model(mut model: Model) needs { Backend } {
+    let normals: [Matrix; 256] = [matrix_identity(); 256]
+    let ready = false
+    for i in 0..model.meshes.len() {
+        if model.meshes[i].data.bone_weights.is_empty() || model.meshes[i].data.bone_indices.is_empty() ||
+            mesh_uses_bone_shader(model, i) { continue }
+        if !model.meshes[i].data.normals.is_empty() && !ready {
+            for bone in 0..std.num.min(model.skeleton.bones.len(), 256) {
+                normals[bone] = matrix_transpose(matrix_invert(model.bone_matrices[bone]))
+            }
+            ready = true
+        }
+        skin_mesh(mut model.meshes[i], model.bone_matrices, normals)
+    }
+}
+
+priv fn has_pose_storage(model: Model) -> bool {
+    let n = model.skeleton.bones.len()
+    n > 0 && model.bone_matrices.len() == n && model.current_pose.len() == n && model.skeleton.bind_pose.len() == n
+}
+
+/// Interpolate the requested frame and update bone matrices and any CPU-skinned meshes.
+pub fn update_model_animation(mut model: Model, anim: ModelAnimation, frame: f32) needs { Backend } {
+    if !has_pose_storage(model) || !is_model_animation_valid(model, anim) { return }
+    let .Some(pair) = animation_frames(anim, frame, false) else { return }
+    update_bone_matrices(mut model, anim, pair, anim, .None, 0.0)
+    skin_model(mut model)
+}
+
+/// Blend two independently sampled animation clips, with blend in [0, 1].
+pub fn update_model_animation_ex(mut model: Model, anim_a: ModelAnimation, frame_a: f32, anim_b: ModelAnimation,
+    frame_b: f32, blend: f32) needs { Backend } {
+    if !has_pose_storage(model) || !is_model_animation_valid(model, anim_a) ||
+        !is_model_animation_valid(model, anim_b) || !(blend >= 0.0 && blend <= 1.0) { return }
+    let .Some(a) = animation_frames(anim_a, frame_a, true) else { return }
+    let .Some(b) = animation_frames(anim_b, frame_b, true) else { return }
+    update_bone_matrices(mut model, anim_a, a, anim_b, .Some(b), blend)
+    skin_model(mut model)
+}

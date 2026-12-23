@@ -1,0 +1,100 @@
+namespace raylib
+
+test "unordered glyphs, fallback, multiline UTF-8 and CPU text rendering" {
+    provide { Backend } {
+        let glyphs: Vec<GlyphInfo> = []
+        glyphs.push(GlyphInfo { value: 65, offset_x: 0, offset_y: 0, advance_x: 1, image: gen_image_color(1, 1, WHITE) })
+        glyphs.push(GlyphInfo { value: 63, offset_x: 0, offset_y: 0, advance_x: 2, image: gen_image_color(1, 1, WHITE) })
+        glyphs.push(GlyphInfo { value: 233, offset_x: 1, offset_y: 0, advance_x: 0, image: gen_image_color(1, 1, WHITE) })
+        let recs: Vec<Rectangle> = []
+        for i in 0..3 { recs.push(image_rect(i.to_i32(), 0, 1, 1)) }
+        let font = Font {
+            base_size: 2, glyph_padding: 0
+            texture: Texture { id: 1, width: 3, height: 1, mipmaps: 1, format: PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+            recs, glyphs
+        }
+        assert is_font_valid(font)
+        assert get_glyph_index(font, 65) == 0
+        assert get_glyph_info(font, 999).value == 63
+        assert get_glyph_atlas_rec(font, 233).x == 2.0
+        let size = measure_text_ex(font, "Aé\nA", 4.0, 1.0)
+        let codes = measure_text_codepoints(font, [65, 233, 10, 65], 4.0, 1.0)
+        assert size.x == 7.0 && size.y == 8.0 + Backend.text_line_spacing().to_f32()
+        assert size.x == codes.x && size.y == codes.y
+        let text = image_text_ex(font, "Aé", 2.0, 1.0, WHITE)
+        assert text.width == 4 && text.height == 2
+        assert get_image_color(text, 1, 0).a == 0 && get_image_color(text, 3, 0).a == 255
+        let target = gen_image_color(6, 6, BLACK)
+        image_draw_text_ex(mut target, font, "A", Vector2 { x: 1.0, y: 2.0 }, 2.0, 0.0, WHITE)
+        assert get_image_color(target, 1, 2).r == 255
+        let separate = get_glyph_info(font, 65)
+        // The fixture uses a dummy GPU ID. Consume it without calling OpenGL.
+        let Font { .. } = font
+        assert get_image_color(glyph_image(separate), 0, 0).r == 255
+    }
+}
+
+test "row and skyline packing place glyph coverage in atlas alpha" {
+    provide { Backend } {
+        let glyphs: Vec<GlyphInfo> = []
+        for i in 0..4 {
+            glyphs.push(GlyphInfo { value: 65 + i.to_i32(), offset_x: 0, offset_y: 0, advance_x: 2,
+                                     image: gen_image_text(2, 2, "ABCD") })
+        }
+        for method in 0..2 {
+            let (atlas, recs) = gen_image_font_atlas(glyphs, 2, 1, method.to_i32())
+            assert recs.len() == 4 && atlas.format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA
+            let a = recs[0]
+            assert get_image_color(atlas, a.x.to_i32(), a.y.to_i32()).a == 65
+            assert get_image_color(atlas, atlas.width - 1, atlas.height - 1).a == 255
+        }
+        unload_font_data(move glyphs)
+    }
+}
+
+test "sprite sheet scanning handles empty key rows and variable glyph widths" {
+    provide { Backend } {
+        let sheet = gen_image_color(8, 4, MAGENTA)
+        assert sprite_glyphs(sheet, MAGENTA, 65).is_empty()
+        image_draw_rectangle(mut sheet, 1, 1, 2, 2, WHITE)
+        image_draw_rectangle(mut sheet, 4, 1, 3, 2, WHITE)
+        let glyphs = sprite_glyphs(sheet, MAGENTA, 65)
+        assert glyphs.len() == 2 && glyphs[1].value == 66
+        assert glyphs[0].rec.width == 2.0 && glyphs[1].rec.width == 3.0
+        assert glyphs[1].rec.height == 2.0
+    }
+}
+
+test "bitmap font metrics include negative offsets and atlas pages" {
+    let line = "char id=98  x=1 y=2 width=3 height=6 xoffset=-2 yoffset=1 xadvance=5 page=1 chnl=15"
+    let glyph = bitmap_glyph(line, 16, 8, 2)
+    assert glyph.is_some()
+    if glyph is .Some(g) {
+        assert g.value == 98 && g.offset_x == -2 && g.advance_x == 5
+        assert g.rec.y == 10.0 && g.rec.width == 3.0
+    }
+    assert bitmap_glyph(line, 16, 8, 1).is_none()
+    assert bitmap_glyph(line, 16, 6, 2).is_none()
+}
+
+test "truncated TTF directories return no glyphs" {
+    provide { Backend } {
+        assert load_font_data([], 18, [], FONT_DEFAULT).is_empty()
+        let header: Vec<u8> = [0, 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0]
+        assert load_font_data(header, 18, [65], FONT_SDF).is_empty()
+        assert space_glyph(0x200a) && space_glyph(0x3000) && !space_glyph(0x200b)
+    }
+}
+
+test "glyph atlas accepts owned color images and rejects invalid requests" {
+    let source = gen_image_color(2, 2, Color { r: 0, g: 0, b: 0, a: 77 })
+    let glyphs: Vec<GlyphInfo> = []
+    glyphs.push(glyph_from_image(move source, 42, -1, 0, 3))
+    let (atlas, recs) = gen_image_font_atlas(glyphs, 8, 2, 0)
+    assert recs.len() == 1
+    assert get_image_color(atlas, recs[0].x.to_i32(), recs[0].y.to_i32()).a == 77
+    let (bad, none) = gen_image_font_atlas(glyphs, 8, -1, 0)
+    assert !is_image_valid(bad) && none.is_empty()
+    let (empty, missing) = gen_image_font_atlas([], 8, 2, 1)
+    assert !is_image_valid(empty) && missing.is_empty()
+}

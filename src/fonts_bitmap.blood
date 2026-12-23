@@ -1,0 +1,82 @@
+// AngelCode BMFont text files, adapted from raylib's rtext.c. See LICENSE.
+namespace raylib
+
+priv fn bitmap_field(line: str, name: str) -> Option<i32> {
+    let key = " $name="
+    let .Some(pos) = (try line.find(key)).ok() else { return .None }
+    let start = pos + key.len()
+    let end = start
+    while end < line.len() && line.byte(end) > 32 { end += 1 }
+    let .Some(value) = (try std.num.parse_i64(line[start..end])).ok() else { return .None }
+    if value < -2147483648 || value > 2147483647 { return .None }
+    .Some(value.to_i32())
+}
+
+priv fn bitmap_glyph(line: str, width: i32, height: i32, pages: i32) -> Option<SpriteGlyph> {
+    let value = bitmap_field(line, "id")?
+    let x = bitmap_field(line, "x")?
+    let y = bitmap_field(line, "y")?
+    let w = bitmap_field(line, "width")?
+    let h = bitmap_field(line, "height")?
+    let offset_x = bitmap_field(line, "xoffset")?
+    let offset_y = bitmap_field(line, "yoffset")?
+    let advance_x = bitmap_field(line, "xadvance")?
+    let page = bitmap_field(line, "page")?
+    if page < 0 || page >= pages || x < 0 || y < 0 || w < 0 || h < 0 || w > width - x || h > height - y {
+        return .None
+    }
+    .Some(SpriteGlyph { value, rec: image_rect(x, y + height*page, w, h), offset_x, offset_y, advance_x })
+}
+
+priv fn bitmap_page(path: str) -> Image needs { Backend } {
+    let image = load_image(path)
+    if image.format != PIXELFORMAT_UNCOMPRESSED_GRAYSCALE || !has_pixels(image) { return image }
+    let out = allocate_image(image.width, image.height, PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA)
+    if !has_pixels(out) { return out }
+    for i in 0..(image.width*image.height).to_u64() {
+        out.data[2*i] = 255
+        out.data[2*i + 1] = image.data[i]
+    }
+    out
+}
+
+priv fn load_bitmap_font(path: str) -> Font needs { Backend } {
+    let .Some(text) = read_text(path) else { return empty_font() }
+    let lines = text.lines()
+    if lines.len() < 4 { return empty_font() }
+    let size = bitmap_field(lines[1], "lineHeight") ?? 0
+    let width = bitmap_field(lines[1], "scaleW") ?? 0
+    let height = bitmap_field(lines[1], "scaleH") ?? 0
+    let pages = bitmap_field(lines[1], "pages") ?? 1
+    if size <= 0 || pages <= 0 || pages > 8 || width <= 0 || height <= 0 || height > 2147483647/pages { return empty_font() }
+    let header = 2 + pages.to_u64()
+    if lines.len() <= header { return empty_font() }
+    let count = bitmap_field(lines[header], "count") ?? 0
+    if count <= 0 || lines.len() < header + 1 + count.to_u64() { return empty_font() }
+    let items: Vec<SpriteGlyph> = Vec.with_capacity(count.to_u64())
+    for i in 0..count.to_u64() {
+        let .Some(glyph) = bitmap_glyph(lines[header + 1 + i], width, height, pages) else { return empty_font() }
+        items.push(glyph)
+    }
+    let folder = get_directory_path(path)
+    let prefix = if folder.ends_with("/") { folder.clone() } else { "$folder/" }
+    let atlas = empty_image()
+    for i in 0..pages {
+        let name = get_text_between(lines[2 + i.to_u64()], "file=\"", "\"")
+        if name.is_empty() {
+            return empty_font()
+        }
+        let page = bitmap_page("$prefix$name")
+        if !has_pixels(page) || page.width != width || page.height != height {
+            return empty_font()
+        }
+        if i == 0 {
+            atlas = page
+            if pages > 1 { image_resize_canvas(mut atlas, width, height*pages, 0, 0, BLACK) }
+        } else {
+            image_draw_image(mut atlas, page, 0, height*i, WHITE)
+        }
+    }
+    if atlas.height != height*pages { return empty_font() }
+    sprite_font(atlas, size, items)
+}

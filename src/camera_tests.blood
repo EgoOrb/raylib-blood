@@ -1,0 +1,85 @@
+namespace raylib
+
+priv fn camera_at_z() -> Camera3D {
+    Camera3D {
+        position: Vector3 { x: 0.0, y: 0.0, z: 5.0 }
+        target: vector3_zero()
+        up: Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+        fovy: 90.0
+        projection: CAMERA_PERSPECTIVE
+    }
+}
+
+test "camera axes and world plane movement" {
+    let camera = camera_at_z()
+    let x = Vector3 { x: 1.0, y: 0.0, z: 0.0 }
+    assert vector3_equals(get_camera_right(camera), x)
+    camera_move_right(mut camera, 2.0, false)
+    camera_move_up(mut camera, 1.0)
+    camera_move_forward(mut camera, 3.0, true)
+    assert vector3_equals(camera.position, Vector3 { x: 2.0, y: 1.0, z: 2.0 })
+    assert vector3_equals(camera.target, Vector3 { x: 2.0, y: 1.0, z: -3.0 })
+    camera_move_to_target(mut camera, -100.0)
+    assert float_equals(vector3_distance(camera.position, camera.target), 0.001)
+
+    camera = camera_at_z()
+    camera.up = Vector3 { x: 0.0, y: 0.0, z: 1.0 }
+    camera.target = x
+    camera_move_forward(mut camera, 2.0, true)
+    assert vector3_equals(camera.position, Vector3 { x: 2.0, y: 0.0, z: 5.0 })
+}
+
+test "camera orbit, pitch locks and degree controls" {
+    let camera = camera_at_z()
+    camera_yaw(mut camera, std.f32.HALF_PI, true)
+    assert vector3_equals(camera.position, Vector3 { x: 5.0, y: 0.0, z: 0.0 })
+    assert vector3_equals(camera.target, vector3_zero())
+    camera_pitch(mut camera, PI, true, false, false)
+    assert float_equals(vector3_angle(get_camera_up(camera), get_camera_forward(camera)), 0.001)
+    camera = camera_at_z()
+    let movement = Vector3 { x: 2.0, y: 3.0, z: 4.0 }
+    let rotation = Vector3 { x: 90.0, y: 0.0, z: 0.0 }
+    update_camera_pro(mut camera, movement, rotation, 1.0)
+    assert vector3_equals(camera.position, Vector3 { x: 1.0, y: 4.0, z: 8.0 })
+    assert vector3_equals(camera.target, Vector3 { x: 7.0, y: 4.0, z: 8.0 })
+}
+
+test "2D camera pivot and screen round trip" {
+    let camera = Camera2D {
+        offset: Vector2 { x: 320.0, y: 240.0 }
+        target: Vector2 { x: 10.0, y: -3.0 }
+        rotation: 90.0
+        zoom: 2.0
+    }
+    assert vector2_equals(get_world_to_screen_2d(camera.target, camera), camera.offset)
+    let pos = Vector2 { x: 13.0, y: 2.0 }
+    let screen = get_world_to_screen_2d(pos, camera)
+    assert vector2_equals(screen, Vector2 { x: 310.0, y: 246.0 })
+    assert vector2_distance(get_screen_to_world_2d(screen, camera), pos) < 0.0001
+}
+
+test "3D camera perspective and parallel rays in a viewport" {
+    provide { Backend } {
+        let camera = camera_at_z()
+        assert vector3_equals(vector3_transform(camera.position, get_camera_matrix(camera)), vector3_zero())
+        let proj = get_camera_projection_matrix(camera, 2.0)
+        assert float_equals(proj.m0, 0.5)
+        let center = Vector2 { x: 400.0, y: 200.0 }
+        let edge = Vector2 { x: 600.0, y: 200.0 }
+        let point = Vector3 { x: 5.0, y: 0.0, z: 0.0 }
+        assert vector2_equals(get_world_to_screen_ex(point, camera, 800, 400), edge)
+        let ray = get_screen_to_world_ray_ex(edge, camera, 800, 400)
+        assert vector3_equals(ray.position, camera.position)
+        let expected = vector3_normalize(vector3_subtract(point, camera.position))
+        assert vector3_distance(ray.direction, expected) < 0.0001
+        camera.projection = CAMERA_ORTHOGRAPHIC
+        camera.fovy = 10.0
+        assert vector2_equals(get_world_to_screen_ex(point, camera, 800, 400), edge)
+        let a = get_screen_to_world_ray_ex(center, camera, 800, 400)
+        let b = get_screen_to_world_ray_ex(edge, camera, 800, 400)
+        assert vector3_equals(a.direction, b.direction)
+        assert vector3_equals(vector3_subtract(b.position, a.position), point)
+        update_camera(mut camera, CAMERA_CUSTOM)
+        assert vector3_equals(camera.target, vector3_zero())
+    }
+}

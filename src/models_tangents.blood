@@ -1,0 +1,82 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+priv fn mesh_vec2(data: [f32], index: u64) -> Vector2 {
+    Vector2 { x: data[2 * index], y: data[2 * index + 1] }
+}
+
+priv fn mesh_triangle_indices(mesh: Mesh, t: u64) -> [u64; 3] {
+    let i = t * 3
+    if mesh.data.indices.is_empty() { return [i, i + 1, i + 2] }
+    [mesh.data.indices[i].to_u64(), mesh.data.indices[i + 1].to_u64(), mesh.data.indices[i + 2].to_u64()]
+}
+
+priv fn mesh_tangent(normal: Vector3, tangent: Vector3, bitangent: Vector3) -> Vector4 {
+    // Orthogonalize the tangent, choosing a stable direction for degenerate UVs.
+    let zero = vector3_length(tangent) < 0.0001
+    let orthogonal = vector3_subtract(tangent, vector3_scale(normal, vector3_dot_product(normal, tangent)))
+    let dir = if zero || vector3_length(orthogonal) < 0.0001 {
+        if std.f32.abs(normal.z) > 0.707 { Vector3 { x: 1.0, y: 0.0, z: 0.0 } }
+        else { vector3_normalize(Vector3 { x: -normal.y, y: normal.x, z: 0.0 }) }
+    } else { vector3_normalize(orthogonal) }
+    let flipped = !zero && vector3_dot_product(vector3_cross_product(normal, dir), bitangent) < 0.0
+    Vector4 { x: dir.x, y: dir.y, z: dir.z, w: if flipped { -1.0 } else { 1.0 } }
+}
+
+priv fn mesh_upload_tangents(mut mesh: Mesh) needs { Backend } {
+    let index = RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT.to_u64()
+    let buffer = mesh.vbo_id[index]
+    let size = mesh.vertex_count * 16
+    if buffer != 0 {
+        Backend.model_update_floats(buffer, mesh.data.tangents)
+    } else {
+        let id = Backend.gl_upload_floats(mesh.data.tangents, size, false)
+        mesh.vbo_id[index] = id
+    }
+    let _ = rl_enable_vertex_array(mesh.vao_id)
+    rl_enable_vertex_buffer(mesh.vbo_id[index])
+    let loc = RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT.to_u32()
+    rl_set_vertex_attribute(loc, 4, RL_FLOAT, false, 0, 0)
+    rl_enable_vertex_attribute(loc)
+    rl_disable_vertex_array()
+}
+
+/// Generate tangent directions and handedness from the triangles sharing each vertex.
+pub fn gen_mesh_tangents(mut mesh: Mesh) needs { Backend } {
+    if mesh.data.vertices.is_empty() || mesh.data.texcoords.is_empty() || mesh.data.normals.is_empty() ||
+        mesh.vertex_count <= 0 || mesh.vertex_count > std.i32.MAX / 16 || mesh.triangle_count < 0 { return }
+    let n = mesh.vertex_count.to_u64()
+    let tangents = Vec.filled(n, vector3_zero())
+    let bitangents = Vec.filled(n, vector3_zero())
+
+    for t in 0..mesh.triangle_count.to_u64() {
+        let indices = mesh_triangle_indices(mesh, t)
+        if indices[0] >= n || indices[1] >= n || indices[2] >= n { return }
+        let p = mesh_vec3(mesh.data.vertices, indices[0])
+        let a = vector3_subtract(mesh_vec3(mesh.data.vertices, indices[1]), p)
+        let b = vector3_subtract(mesh_vec3(mesh.data.vertices, indices[2]), p)
+        let uv = mesh_vec2(mesh.data.texcoords, indices[0])
+        let u = vector2_subtract(mesh_vec2(mesh.data.texcoords, indices[1]), uv)
+        let v = vector2_subtract(mesh_vec2(mesh.data.texcoords, indices[2]), uv)
+        let det = vector2_cross_product(u, v)
+        let r: f32 = if std.f32.abs(det) < 0.0001 { 0.0 } else { 1.0 / det }
+        let s = vector3_scale(vector3_subtract(vector3_scale(a, v.y), vector3_scale(b, u.y)), r)
+        let d = vector3_scale(vector3_subtract(vector3_scale(b, u.x), vector3_scale(a, v.x)), r)
+        for corner in 0..3 {
+            let i = indices[corner]
+            tangents[i] = vector3_add(tangents[i], s)
+            bitangents[i] = vector3_add(bitangents[i], d)
+        }
+    }
+
+    let result: Vec<f32> = Vec.filled(4 * n, 0.0)
+    for i in 0..n {
+        let dir = mesh_tangent(mesh_vec3(mesh.data.normals, i), tangents[i], bitangents[i])
+        result[i * 4] = dir.x
+        result[i * 4 + 1] = dir.y
+        result[i * 4 + 2] = dir.z
+        result[i * 4 + 3] = dir.w
+    }
+    mesh.data.tangents = result
+    if mesh.vao_id != 0 { mesh_upload_tangents(mut mesh) }
+}

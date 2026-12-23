@@ -1,0 +1,237 @@
+// Ported from rcore.c. The desktop backend owns the window and clock storage.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct Dimensions {
+    screen_width: i32
+    screen_height: i32
+    render_width: i32
+    render_height: i32
+    target_width: i32
+    target_height: i32
+    offscreen: bool
+}
+
+@repr(C) @derive(Copy)
+priv struct FrameClock {
+    previous: f64
+    update: f64
+    frame: f64
+    target: f64
+}
+
+pub fn is_window_state(flag: u32) -> bool needs { Backend } {
+    (Backend.flags() & flag) == flag
+}
+
+pub fn is_window_fullscreen() -> bool needs { Backend } { is_window_state(FLAG_FULLSCREEN_MODE) }
+pub fn is_window_hidden() -> bool needs { Backend } { is_window_state(FLAG_WINDOW_HIDDEN) }
+pub fn is_window_maximized() -> bool needs { Backend } { is_window_state(FLAG_WINDOW_MAXIMIZED) }
+pub fn is_window_minimized() -> bool needs { Backend } { is_window_state(FLAG_WINDOW_MINIMIZED) }
+pub fn is_window_focused() -> bool needs { Backend } { !is_window_state(FLAG_WINDOW_UNFOCUSED) }
+pub fn get_screen_width() -> i32 needs { Backend } { Backend.dimensions().screen_width }
+pub fn get_screen_height() -> i32 needs { Backend } { Backend.dimensions().screen_height }
+pub fn enable_event_waiting() needs { Backend } { Backend.event_waiting(true) }
+pub fn disable_event_waiting() needs { Backend } { Backend.event_waiting(false) }
+
+pub fn get_render_width() -> i32 needs { Backend } {
+    let d = Backend.dimensions()
+    if d.offscreen { d.target_width } else { d.render_width }
+}
+
+pub fn get_render_height() -> i32 needs { Backend } {
+    let d = Backend.dimensions()
+    if d.offscreen { d.target_height } else { d.render_height }
+}
+
+pub fn clear_background(color: Color) needs { Backend } {
+    rl_clear_color(color.r, color.g, color.b, color.a)
+    rl_clear_screen_buffers()
+}
+
+pub fn set_target_fps(fps: i32) needs { Backend } {
+    let clock = Backend.clock()
+    clock.target = if fps < 1 { 0.0 } else { 1.0/fps.to_f64() }
+    Backend.set_clock(move clock, 0.0)
+}
+
+pub fn get_frame_time() -> f32 needs { Backend } { Backend.clock().frame.to_f32() }
+
+pub fn begin_drawing() needs { Backend } {
+    let clock = Backend.clock()
+    let now = get_time()
+    clock.update = now - clock.previous
+    clock.previous = now
+    Backend.set_clock(move clock, 0.0)
+    rl_load_identity()
+    rl_mult_matrixf(matrix_to_float(Backend.screen_scale()))
+}
+
+pub fn end_drawing() needs { Backend } {
+    rl_draw_render_batch_active()
+    record_events()
+    swap_screen_buffer()
+    let clock = Backend.clock()
+    let now = get_time()
+    let draw = now - clock.previous
+    clock.frame = clock.update + draw
+    clock.previous = now
+    if clock.frame < clock.target {
+        wait_time(clock.target - clock.frame)
+        clock.previous = get_time()
+        clock.frame += clock.previous - now
+    }
+    Backend.set_clock(move clock, draw)
+    poll_input_events()
+    Backend.touch_events()
+    update_gestures()
+    if is_key_pressed(KEY_F12) { capture_frame() }
+    Backend.advance_frame()
+}
+
+priv fn capture_frame() needs { Backend } {
+    let n = Backend.next_screenshot()
+    let prefix = if n < 10 { "00" } else if n < 100 { "0" } else { "" }
+    take_screenshot("screenshot$prefix${n}.png")
+}
+
+pub fn begin_mode_2d(camera: Camera2D) needs { Backend } {
+    rl_draw_render_batch_active()
+    rl_load_identity()
+    rl_mult_matrixf(matrix_to_float(get_camera_matrix_2d(camera)))
+}
+
+priv fn restore_modelview() needs { Backend } {
+    rl_load_identity()
+    if rl_get_active_framebuffer() == 0 { rl_mult_matrixf(matrix_to_float(Backend.screen_scale())) }
+}
+
+pub fn end_mode_2d() needs { Backend } {
+    rl_draw_render_batch_active()
+    restore_modelview()
+}
+
+pub fn begin_mode_3d(camera: Camera3D) needs { Backend } {
+    rl_draw_render_batch_active()
+    rl_matrix_mode(RL_PROJECTION)
+    rl_push_matrix()
+    rl_load_identity()
+    let d = Backend.dimensions()
+    let aspect = d.target_width.to_f32()/d.target_height.to_f32()
+    let near = rl_get_cull_distance_near()
+    let far = rl_get_cull_distance_far()
+    if camera.projection == CAMERA_PERSPECTIVE {
+        let top = near*std.f32.tan(camera.fovy*0.5*DEG2RAD)
+        rl_frustum(-top*aspect, top*aspect, -top, top, near, far)
+    } else if camera.projection == CAMERA_ORTHOGRAPHIC {
+        let top = camera.fovy*0.5
+        rl_ortho(-top*aspect, top*aspect, -top, top, near, far)
+    }
+    rl_matrix_mode(RL_MODELVIEW)
+    rl_load_identity()
+    rl_mult_matrixf(matrix_to_float(get_camera_matrix(camera)))
+    rl_enable_depth_test()
+}
+
+pub fn end_mode_3d() needs { Backend } {
+    rl_draw_render_batch_active()
+    rl_matrix_mode(RL_PROJECTION)
+    rl_pop_matrix()
+    rl_matrix_mode(RL_MODELVIEW)
+    restore_modelview()
+    rl_disable_depth_test()
+}
+
+pub fn begin_texture_mode(target: RenderTexture) needs { Backend } {
+    let w = target.texture.width
+    let h = target.texture.height
+    rl_draw_render_batch_active()
+    rl_enable_framebuffer(target.id)
+    rl_viewport(0, 0, w, h)
+    rl_set_framebuffer_width(w)
+    rl_set_framebuffer_height(h)
+    rl_matrix_mode(RL_PROJECTION)
+    rl_load_identity()
+    rl_ortho(0.0, w.to_f32(), h.to_f32(), 0.0, 0.0, 1.0)
+    rl_matrix_mode(RL_MODELVIEW)
+    rl_load_identity()
+    Backend.target(w, h, true)
+}
+
+pub fn end_texture_mode() needs { Backend } {
+    rl_draw_render_batch_active()
+    rl_disable_framebuffer()
+    let d = Backend.dimensions()
+    Backend.viewport(d.render_width, d.render_height)
+    rl_matrix_mode(RL_MODELVIEW)
+    rl_load_identity()
+    rl_mult_matrixf(matrix_to_float(Backend.screen_scale()))
+    Backend.target(d.render_width, d.render_height, false)
+}
+
+pub fn begin_blend_mode(mode: i32) needs { Backend } { rl_set_blend_mode(mode) }
+pub fn end_blend_mode() needs { Backend } { rl_set_blend_mode(BLEND_ALPHA) }
+
+pub fn begin_scissor_mode(x: i32, y: i32, width: i32, height: i32) needs { Backend } {
+    rl_draw_render_batch_active()
+    rl_enable_scissor_test()
+    let d = Backend.dimensions()
+    if !d.offscreen && is_window_state(FLAG_WINDOW_HIGHDPI) && !is_window_fullscreen() {
+        let scale = get_window_scale_dpi()
+        rl_scissor((x.to_f32()*scale.x).to_i32_sat(),
+            (d.target_height.to_f32() - (y.to_f32() + height.to_f32())*scale.y).to_i32_sat(),
+            (width.to_f32()*scale.x).to_i32_sat(), (height.to_f32()*scale.y).to_i32_sat())
+    } else {
+        rl_scissor(x, d.target_height - (y + height), width, height)
+    }
+}
+
+pub fn end_scissor_mode() needs { Backend } {
+    rl_draw_render_batch_active()
+    rl_disable_scissor_test()
+}
+
+@repr(C) @derive(Copy)
+priv struct FpsHistory {
+    index: u32
+    count: u32
+    history: [f32; 30]
+    average: f32
+    last: f32
+}
+
+priv fn sample_fps(mut samples: FpsHistory, frame: f32, now: f64) -> i32 {
+    if frame <= 0.0 { return 0 }
+    if now - samples.last.to_f64() > 0.5/30.0 {
+        samples.last = now.to_f32()
+        samples.index = (samples.index + 1)%30
+        let i = samples.index.to_u64()
+        samples.average -= samples.history[i]
+        samples.history[i] = frame/30.0
+        samples.average += samples.history[i]
+        if samples.count < 30 { samples.count += 1 }
+    }
+    if samples.count == 0 { return 0 }
+    std.f32.round(samples.count.to_f32()/(samples.average*30.0)).to_i32_sat()
+}
+
+pub fn get_fps() -> i32 needs { Backend } {
+    let samples = if Backend.frame() == 0 {
+        FpsHistory { index: 0, count: 0, history: [0.0; 30], average: 0.0, last: 0.0 }
+    } else { Backend.fps() }
+    let result = sample_fps(mut samples, get_frame_time(), get_time())
+    Backend.store_fps(move samples)
+    result
+}
+
+/// Sleep for most of the interval, reserving the last 5% for frame pacing.
+pub fn wait_time(seconds: f64) needs { Backend } {
+    if seconds <= 0.0 || !std.f64.is_finite(seconds) || seconds >= 9223372036854775808.0 { return }
+    let active = is_window_ready()
+    let deadline = if active { get_time() + seconds } else { 0.0 }
+    let duration = if active { seconds - seconds*0.05 } else { seconds }
+    let whole = duration.to_i64()
+    let nanos = ((duration - whole.to_f64())*1000000000.0).to_i64()
+    Backend.sleep_time(whole, nanos)
+    if active { while get_time() < deadline {} }
+}

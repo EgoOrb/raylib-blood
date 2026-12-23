@@ -1,0 +1,116 @@
+// Adapted from raylib's rcore.c. See LICENSE.
+namespace raylib
+
+pub fn directory_exists(dir_path: str) -> bool needs { Backend } {
+    provide { std.mem.Arena } {
+        let .Some(dir) = Backend.storage_opendir(as_cstr(dir_path)) else { return false }
+        Backend.storage_closedir(dir)
+        true
+    }
+}
+
+pub fn make_directory(dir_path: str) -> i32 needs { Backend } {
+    if dir_path.is_empty() { return -1 }
+    if directory_exists(dir_path) { return 0 }
+    let path = dir_path.replace("\\", "/")
+    for i in 1..=path.len() {
+        if i < path.len() && path.byte(i) != '/' { continue }
+        if path.byte(i - 1) == '/' || path.byte(i - 1) == ':' { continue }
+        let part = path[0..i]
+        if is_path_directory(part) { continue }
+        provide { std.mem.Arena } {
+            if Backend.storage_mkdir(as_cstr(part)) != 0 && !is_path_directory(part) { return -1 }
+        }
+    }
+    if directory_exists(dir_path) { 0 } else { -1 }
+}
+
+pub fn change_directory(dir_path: str) -> i32 needs { Backend } {
+    provide { std.mem.Arena } { Backend.storage_chdir(as_cstr(dir_path)) }
+}
+
+// Share the traversal and matching rules between counting and loading. A single
+// scan avoids a race between obtaining a count and allocating a path list.
+priv fn scan_paths(base: str, filter: str, recurse: bool, collect: bool, mut paths: Vec<str>, mut ancestors: Set<str>) -> u32 needs { Backend } {
+    let dir = provide { std.mem.Arena } { Backend.storage_opendir(as_cstr(base)) }
+    let .Some(handle) = dir else { return 0 }
+    defer Backend.storage_closedir(handle)
+    // Detect recursive symbolic links while still scanning distinct aliases.
+    let device: u64 = 0
+    let inode: u64 = 0
+    let track = provide { std.mem.Arena } { recurse && Backend.storage_identity(as_cstr(base), mut device, mut inode) }
+    let key = if track { "$device/$inode" } else { "" }
+    if track && !ancestors.insert(key.clone()) { return 0 }
+    let limit = Backend.storage_path_limit().to_u64()
+    let sep = if std.os.target() is .Windows { "\\" } else { "/" }
+    let all = filter.contains("*.*")
+    let files = all || filter.is_empty() || filter.contains("FILES*")
+    let dirs = all || filter.contains("DIRS*")
+    let count: u32 = 0
+    loop {
+        let .Some(entry) = Backend.storage_entry(handle) else { break }
+        let name = entry.to_str() ?? ""
+        if name.is_empty() || name == "." || name == ".." { continue }
+        let path = "$base$sep$name"
+        if path.len() >= limit { continue }
+        let kind = storage_kind(path)
+        if (kind == 1 && (files || is_file_extension(path, filter))) || (kind != 1 && dirs) {
+            if collect { paths.push(path.clone()) }
+            count += 1
+        }
+        if recurse && kind == 2 { count += scan_paths(path, filter, true, collect, mut paths, mut ancestors) }
+    }
+    if track { ancestors.remove(key) }
+    count
+}
+
+pub fn get_directory_file_count_ex(base_path: str, filter: str, scan_subdirs: bool) -> u32 needs { Backend } {
+    let paths: Vec<str> = []
+    let ancestors: Set<str> = Set.new()
+    scan_paths(base_path, filter, scan_subdirs, false, mut paths, mut ancestors)
+}
+
+pub fn get_directory_file_count(dir_path: str) -> u32 needs { Backend } {
+    get_directory_file_count_ex(dir_path, "*.*", false)
+}
+
+pub struct FilePathList {
+    priv count: u32
+    priv paths: Vec<str>
+}
+
+pub fn FilePathList.len(files: FilePathList) -> u64 { files.paths.len() }
+
+pub fn FilePathList.path(files: FilePathList, index: u32) -> Option<str> {
+    files.paths.get_cloned(index.to_u64())
+}
+
+pub fn load_directory_files_ex(base_path: str, filter: str, scan_subdirs: bool) -> FilePathList needs { Backend } {
+    let names: Vec<str> = []
+    let ancestors: Set<str> = Set.new()
+    let count = scan_paths(base_path, filter, scan_subdirs, true, mut names, mut ancestors)
+    FilePathList { count, paths: move names }
+}
+
+pub fn load_directory_files(dir_path: str) -> FilePathList needs { Backend } {
+    load_directory_files_ex(dir_path, "*.*", false)
+}
+
+pub fn unload_directory_files(move files: FilePathList) { let _ = move files }
+
+pub fn is_file_dropped() -> bool needs { Backend } { Backend.storage_dropped().count > 0 }
+
+/// Take a snapshot before releasing GLFW's queue. A later drop is independent.
+pub fn load_dropped_files() -> FilePathList needs { Backend } {
+    let count = Backend.storage_dropped().count
+    let paths: Vec<str> = []
+    for i in 0..count {
+        if Backend.dropped_path(i) is .Some(path) {
+            if (try path.to_str()) is .Ok(s) { paths.push(move s) }
+        }
+    }
+    Backend.release_dropped()
+    FilePathList { count: paths.len().to_u32(), paths: move paths }
+}
+
+pub fn unload_dropped_files(move files: FilePathList) { unload_directory_files(move files) }

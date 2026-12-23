@@ -1,0 +1,50 @@
+namespace raylib
+
+test "UTF-8 scalar iteration, previous and byte counts" {
+    let s = "Aλ雪🚲"
+    let cps = load_codepoints(s)
+    assert cps.len() == 4 && get_codepoint_count(s) == 4 && text_length(s) == 10
+    assert cps[1] == 955 && cps[3] == 128690
+    let out = load_utf8(cps)
+    assert out == s
+    let size: i32 = 0
+    assert get_codepoint_previous(s, mut size) == 128690 && size == 4
+    assert get_codepoint_next(s[1..s.len()], mut size) == 955 && size == 2
+    assert codepoint_to_utf8(0x96ea, mut size) == "雪" && size == 3
+    assert text_subtext(s, 1, 4) == "λ"
+    assert text_subtext(s, 2, 4) == ""
+    unload_codepoints(move cps)
+    unload_utf8(move out)
+}
+
+test "text ownership, splitting and insertion" {
+    let lines = load_text_lines("a\n\nb\n")
+    assert lines.len() == 4 && lines[3] == ""
+    assert text_join(lines, ",") == "a,,b,"
+    unload_text_lines(move lines)
+    assert text_split("a|b", '|').len() == 2
+    assert text_insert("AB", "é", 1) == "AéB"
+    assert text_replace("x.y.x", "x", "z") == "z.y.z"
+    assert get_text_between("a{b}c{d}", "{", "}") == "b"
+    assert text_replace_between("a{b}c{d}", "{", "}", "xyz") == "a{xyz}c{d}"
+    let s = ""
+    let i = text_copy(mut s, "A")
+    text_append(mut s, "λ", mut i)
+    assert s == "Aλ" && i == 3
+}
+
+test "raylib identifier cases and numeric prefixes" {
+    assert text_to_pascal("render__a_frame") == "RenderAFrame"
+    assert text_to_camel("Main_loop") == "mainLoop"
+    assert text_to_snake("  HTTPServer  Simple2D") == "http_server_simple2d"
+    assert text_to_integer("-2147483648px") == -2147483648
+    assert text_to_integer(" 42") == 0
+    assert text_to_float("-12.50e+2ms") == -1250.0
+    assert text_to_float("+.5") == 0.5
+}
+
+test "format numeric and text fields without C varargs" {
+    let args: Vec<FormatArg> = [.Int(-8), .UInt(255), .Text("snow"), .Float(12.5)]
+    assert text_format("%04i %02X %-5s %.2f%%", args) == "-008 FF snow  12.50%"
+    assert text_format("100%% ready", []) == "100% ready"
+}

@@ -1,0 +1,239 @@
+// Ported from rcore.c and platforms/rcore_desktop_glfw.c for X11.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct DesktopStatus {
+    ready: bool
+    close: bool
+    resized: bool
+    hidden: bool
+    inside: bool
+}
+
+@repr(C) @derive(Copy)
+priv struct WindowLimits {
+    min_w: i32
+    min_h: i32
+    max_w: i32
+    max_h: i32
+}
+
+pub fn init_window(width: i32, height: i32, title: str) needs { Backend } {
+    if is_window_ready() { return }
+    Backend.store_screen(width, height)
+    disable_event_waiting()
+    let identity = matrix_identity()
+    Backend.store_scale(move identity)
+    provide { std.mem.Arena } { Backend.store_title(as_cstr(title)) }
+    let input = Backend.input()
+    input.keyboard.exit_key = KEY_ESCAPE
+    input.mouse.scale = vector2_one()
+    input.mouse.cursor = MOUSE_CURSOR_ARROW
+    input.pads.last_button = GAMEPAD_BUTTON_UNKNOWN
+    Backend.store_input(move input)
+    if Backend.open_platform() != 0 { return }
+    let d = Backend.dimensions()
+    if d.render_width == 0 || d.render_height == 0 {
+        Backend.store_render(d.screen_width, d.screen_height)
+        d = Backend.dimensions()
+    }
+    rlgl_init(d.render_width, d.render_height)
+    Backend.viewport(d.render_width, d.render_height)
+    Backend.load_font_default()
+    let r = Backend.font_rect(95)
+    let rect = if is_window_state(FLAG_MSAA_4X_HINT) {
+        Rectangle { x: r.x + 2.0, y: r.y + 2.0, width: 1.0, height: 1.0 }
+    } else {
+        Rectangle { x: r.x + 1.0, y: r.y + 1.0, width: r.width - 2.0, height: r.height - 2.0 }
+    }
+    set_shapes_texture(default_font_texture(), rect)
+    set_automation_event_base_frame(0)
+    set_random_seed(Backend.system_time())
+}
+
+pub fn close_window() needs { Backend } {
+    if is_window_ready() {
+        Backend.unload_font_default()
+        rlgl_close()
+    }
+    Backend.close_platform()
+    Backend.clear_context()
+}
+
+pub fn is_window_ready() -> bool needs { Backend } { Backend.desktop_status().ready }
+pub fn is_window_resized() -> bool needs { Backend } { Backend.desktop_status().resized }
+pub fn window_should_close() -> bool needs { Backend } {
+    let status = Backend.desktop_status()
+    !status.ready || status.close
+}
+
+pub fn set_config_flags(flags: u32) needs { Backend } {
+    if is_window_ready() { trace_log(LOG_WARNING, "SetConfigFlags called after window initialization") }
+    Backend.store_flags(Backend.flags() | flags)
+}
+
+pub fn set_window_title(title: str) needs { Backend } {
+    provide { std.mem.Arena } {
+        let text = as_cstr(title)
+        Backend.store_title(text)
+        if Backend.window() is .Some(w) { Backend.glfw_title(w, text) }
+    }
+}
+
+pub fn set_window_position(x: i32, y: i32) needs { Backend } {
+    Backend.store_position(x, y)
+    if Backend.window() is .Some(w) { Backend.glfw_set_pos(w, x, y) }
+}
+
+pub fn get_window_position() -> Vector2 needs { Backend } {
+    let .Some(w) = Backend.window() else { return vector2_zero() }
+    let x: i32 = 0
+    let y: i32 = 0
+    Backend.glfw_get_pos(w, mut x, mut y)
+    Backend.store_position(x, y)
+    Vector2 { x: x.to_f32(), y: y.to_f32() }
+}
+
+pub fn get_window_scale_dpi() -> Vector2 needs { Backend } {
+    let x: f32 = 1.0
+    let y: f32 = 1.0
+    if Backend.window() is .Some(w) { Backend.glfw_scale(w, mut x, mut y) }
+    Vector2 { x, y }
+}
+
+priv fn scaled_limit(size: i32, scale: f32) -> i32 {
+    if size <= 0 { -1 } else { std.f32.round(size.to_f32()*scale).to_i32_sat() }
+}
+
+priv fn apply_limits(bounds: WindowLimits) needs { Backend } {
+    let saved = bounds
+    Backend.store_limits(move saved)
+    let .Some(w) = Backend.window() else { return }
+    let s = if is_window_state(FLAG_WINDOW_HIGHDPI) { get_window_scale_dpi() } else { vector2_one() }
+    Backend.glfw_limits(w, scaled_limit(bounds.min_w, s.x), scaled_limit(bounds.min_h, s.y),
+        scaled_limit(bounds.max_w, s.x), scaled_limit(bounds.max_h, s.y))
+}
+
+pub fn set_window_min_size(width: i32, height: i32) needs { Backend } {
+    let bounds = Backend.limits()
+    bounds.min_w = width
+    bounds.min_h = height
+    apply_limits(bounds)
+}
+
+pub fn set_window_max_size(width: i32, height: i32) needs { Backend } {
+    let bounds = Backend.limits()
+    bounds.max_w = width
+    bounds.max_h = height
+    apply_limits(bounds)
+}
+
+pub fn set_window_size(width: i32, height: i32) needs { Backend } {
+    let .Some(w) = Backend.window() else { return }
+    Backend.store_screen(width, height)
+    if is_window_state(FLAG_WINDOW_HIGHDPI) && !is_window_fullscreen() {
+        let s = get_window_scale_dpi()
+        Backend.glfw_set_size(w, scaled_limit(width, s.x), scaled_limit(height, s.y))
+    } else { Backend.glfw_set_size(w, width, height) }
+}
+
+pub fn set_window_opacity(opacity: f32) needs { Backend } {
+    if Backend.window() is .Some(w) { Backend.glfw_opacity(w, std.num.clamp(opacity, 0.0, 1.0)) }
+}
+
+pub fn set_window_focused() needs { Backend } {
+    if Backend.window() is .Some(w) { Backend.glfw_focus(w) }
+}
+
+priv const GLFW_RESIZABLE: i32 = 0x20003
+priv const GLFW_ICONIFIED: i32 = 0x20002
+priv const GLFW_MAXIMIZED: i32 = 0x20008
+
+pub fn maximize_window() needs { Backend } {
+    let .Some(w) = Backend.window() else { return }
+    if Backend.glfw_attr(w, GLFW_RESIZABLE) == 1 {
+        Backend.glfw_maximize(w)
+        Backend.store_flags(Backend.flags() | FLAG_WINDOW_MAXIMIZED)
+    }
+}
+
+pub fn minimize_window() needs { Backend } {
+    if Backend.window() is .Some(w) { Backend.glfw_minimize(w) }
+}
+
+pub fn restore_window() needs { Backend } {
+    let .Some(w) = Backend.window() else { return }
+    if Backend.glfw_attr(w, GLFW_ICONIFIED) == 1 || Backend.glfw_attr(w, GLFW_MAXIMIZED) == 1 {
+        Backend.glfw_restore(w)
+        let mask = FLAG_WINDOW_MINIMIZED | FLAG_WINDOW_MAXIMIZED
+        Backend.store_flags(Backend.flags() & (std.u32.MAX ^ mask))
+    }
+}
+
+pub fn set_clipboard_text(text: str) needs { Backend } {
+    let .Some(w) = Backend.window() else { return }
+    provide { std.mem.Arena } { Backend.glfw_set_clipboard(w, as_cstr(text)) }
+}
+
+pub fn get_clipboard_text() -> str needs { Backend } {
+    let .Some(w) = Backend.window() else { return "" }
+    from_cstr(Backend.glfw_clipboard(w))
+}
+
+pub fn swap_screen_buffer() needs { Backend } {
+    if Backend.window() is .Some(w) { Backend.glfw_swap(w) }
+}
+
+pub fn get_time() -> f64 needs { Backend } { Backend.glfw_time() }
+
+pub fn take_screenshot(file_name: str) needs { Backend } {
+    if !is_window_ready() || file_name.contains("'") { return }
+    let base = from_cstr(Backend.base_path())
+    let path = if base.is_empty() || is_path_absolute(file_name) { file_name.clone() }
+        else { std.path.join(base, file_name) }
+    let kind = std.text.ascii_lower_str(get_file_extension(path).clone())
+    let d = Backend.dimensions()
+    let data = rl_read_screen_pixels(d.render_width, d.render_height)
+    let image = Image { data, width: d.render_width, height: d.render_height, mipmaps: 1,
+        format: PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+    defer unload_image(move image)
+    if !export_pixels(image, kind, path) { trace_log(LOG_WARNING, "Could not save screenshot to $path") }
+}
+
+pub fn set_window_icon(image: Image) needs { Backend } {
+    if !is_image_valid(image) { set_window_icons([]) }
+    else if image.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 {
+        Backend.window_icons([image.width, image.height], image.data)
+    } else { trace_log(LOG_WARNING, "Window icons require RGBA8 pixels") }
+}
+
+pub fn set_window_icons(images: [Image]) needs { Backend } {
+    let sizes: Vec<i32> = []
+    let rgba: Vec<u8> = []
+    for image in images {
+        if image.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 && is_image_valid(image) {
+            sizes.push(image.width)
+            sizes.push(image.height)
+            let n = get_pixel_data_size(image.width, image.height, image.format).to_u64()
+            for i in 0..n { rgba.push(image.data[i]) }
+        }
+    }
+    Backend.window_icons(sizes, rgba)
+}
+
+pub fn get_window_handle() -> u64 needs { Backend } {
+    if Backend.native_window() is .Some(w) { return w.raw() }
+    0
+}
+
+pub fn set_clipboard_image(image: Image) -> bool needs { Backend } {
+    if !is_image_valid(image) { return false }
+    Backend.clipboard_pixels(image.data, image.width, image.height, image.format, image.mipmaps)
+}
+
+pub fn get_clipboard_image() -> Image needs { Backend } {
+    let raw = Backend.clipboard_image()
+    let count = mip_bytes(raw.width, raw.height, raw.format, raw.mipmaps)
+    let bytes = take_native_bytes(raw.data, count)
+    image_from_bytes(move bytes, raw.width, raw.height, raw.format, raw.mipmaps)
+}

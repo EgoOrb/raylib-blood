@@ -1,0 +1,69 @@
+namespace raylib
+
+test "load, crop and normalize interleaved stereo PCM" {
+    provide { Backend } {
+        let bytes: [u8; 52] = [
+            82, 73, 70, 70, 44, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32
+            16, 0, 0, 0, 1, 0, 2, 0, 64, 31, 0, 0, 0, 125, 0, 0
+            4, 0, 16, 0, 100, 97, 116, 97, 8, 0, 0, 0, 0, 0, 255, 127, 0, 128, 0, 64
+        ]
+        let wave = load_wave_from_memory(".wav", bytes)
+        defer unload_wave(move wave)
+        assert is_wave_valid(wave)
+        assert wave.frame_count == 2 && wave.channels == 2 && wave.sample_rate == 8000
+        let copy = wave_copy(wave)
+        copy.data[0] = 9
+        assert wave.data[0] == 0
+        wave_crop(mut copy, 1, 3)
+        assert copy.frame_count == 2
+        wave_crop(mut copy, 1, 2)
+        assert copy.frame_count == 1
+        let samples = load_wave_samples(copy)
+        defer unload_wave_samples(move samples)
+        assert samples[0] == -1.0 && samples[1] == 0.5
+        wave_format(mut copy, 8000, 32, 2)
+        assert copy.sample_size == 32
+        unload_wave(move copy)
+    }
+}
+
+test "WAV, QOA, RAW and audio header export" {
+    provide { Backend, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("raylib-audio-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let data = mem_alloc(256)
+        for i in 0..256 { data[i] = i.to_u8() }
+        let wave = wave_from_bytes(move data, 22050, 16, 1)
+        let wav = dir.join("sound.wav")?
+        let raw = dir.join("sound.raw")?
+        let code = dir.join("sound.h")?
+        let qoa = dir.join("sound.qoa")?
+        assert export_wave(wave, raw) && get_file_length(raw) == 256
+        assert export_wave(wave, wav) && get_file_length(wav) == 300
+        let copy = load_wave(wav)
+        defer unload_wave(move copy)
+        assert is_wave_valid(copy) && copy.frame_count == 128 && copy.sample_size == 16
+        for i in 0..256 { assert copy.data[i] == i.to_u8() }
+        assert export_wave_as_code(wave, code)
+        assert (read_text(code) ?? "").contains("SOUND_DATA[256]")
+        assert export_wave(wave, qoa)
+        let decoded = load_wave(qoa)
+        defer unload_wave(move decoded)
+        assert is_wave_valid(decoded) && decoded.frame_count == 128
+        wave_format(mut wave, 22050, 32, 1)
+        defer unload_wave(move wave)
+        assert !export_wave(wave, qoa)
+        assert export_wave(wave, wav) && export_wave_as_code(wave, code)
+        assert (read_text(code) ?? "").contains("static float SOUND_DATA[128]")
+    }
+}
+
+test "wave storage rejects incomplete or unsupported frames" {
+    assert !is_wave_valid(wave_from_bytes([255, 0, 1], 44100, 16, 2))
+    assert !is_wave_valid(wave_from_bytes([1, 2, 3], 44100, 24, 1))
+    assert !is_wave_valid(wave_from_bytes([0], 0, 8, 1))
+    assert !is_wave_valid(wave_from_bytes([0], 44100, 8, 0))
+    let floats = wave_from_bytes([0, 0, 128, 63, 0, 0, 128, 191], 44100, 32, 2)
+    let values = load_wave_samples(floats)
+    assert values.len() == 2 && values[0] == 1.0 && values[1] == -1.0
+}

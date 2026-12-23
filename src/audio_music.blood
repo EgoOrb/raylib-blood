@@ -1,0 +1,55 @@
+namespace raylib
+
+priv fn open_music(name: str, data: [u8], memory: bool) -> Music needs { Backend } {
+    let state = provide { std.mem.Arena } { Backend.music_open(as_cstr(name), data, memory) }
+    Music { state, stream: AudioStream { raw: state.value.stream } }
+}
+
+pub fn load_music_stream(file_name: str) -> Music needs { Backend } {
+    open_music(file_name, [], false)
+}
+
+/// The decoder owns its own copy until unload_music_stream, even for lazy reads.
+pub fn load_music_stream_from_memory(file_type: str, data: [u8]) -> Music needs { Backend } {
+    open_music(file_type, data, true)
+}
+
+pub fn is_music_valid(music: Music) -> bool {
+    !music.state.value.ctx_data.is_null() && music.state.value.frame_count > 0 && is_audio_stream_valid(music.stream)
+}
+
+pub fn set_music_looping(mut music: Music, looping: bool) { music.state.value.looping = looping }
+
+pub fn unload_music_stream(move music: Music) needs { Backend } {
+    let Music { stream, state } = music
+    let AudioStream { .. } = stream
+    if !state.handle.is_null() { Backend.music_close(state.handle) }
+}
+
+pub fn get_music_time_length(music: Music) -> f32 {
+    if music.stream.raw.sample_rate == 0 { return 0.0 }
+    music.state.value.frame_count.to_f32()/music.stream.raw.sample_rate.to_f32()
+}
+
+pub fn update_music_stream(music: Music) needs { Backend } {
+    if !is_music_valid(music) { return }
+    Backend.music_update(music.state.handle, music.state.value.looping)
+}
+
+pub fn stop_music_stream(music: Music) needs { Backend } {
+    if !is_music_valid(music) { return }
+    Backend.music_stop(music.state.handle)
+}
+
+pub fn seek_music_stream(music: Music, position: f32) needs { Backend } {
+    if !is_music_valid(music) || !(position >= 0.0 && position <= get_music_time_length(music)) { return }
+    Backend.music_seek(music.state.handle, position)
+}
+
+pub fn play_music_stream(music: Music) needs { Backend } { play_audio_stream(music.stream) }
+pub fn pause_music_stream(music: Music) needs { Backend } { pause_audio_stream(music.stream) }
+pub fn resume_music_stream(music: Music) needs { Backend } { resume_audio_stream(music.stream) }
+pub fn is_music_stream_playing(music: Music) -> bool needs { Backend } { is_audio_stream_playing(music.stream) }
+pub fn set_music_volume(music: Music, volume: f32) needs { Backend } { set_audio_stream_volume(music.stream, volume) }
+pub fn set_music_pitch(music: Music, pitch: f32) needs { Backend } { set_audio_stream_pitch(music.stream, pitch) }
+pub fn set_music_pan(music: Music, pan: f32) needs { Backend } { set_audio_stream_pan(music.stream, pan) }

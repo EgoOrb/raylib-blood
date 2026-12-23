@@ -1,0 +1,112 @@
+// Adapted from raylib's rshapes.c. See LICENSE for the original notice.
+namespace raylib
+
+/// The right and bottom edges are excluded, so adjacent rectangles never share a pixel.
+pub fn check_collision_point_rec(point: Vector2, rec: Rectangle) -> bool {
+    point.x >= rec.x && point.x < rec.x + rec.width &&
+        point.y >= rec.y && point.y < rec.y + rec.height
+}
+
+pub fn check_collision_point_circle(point: Vector2, center: Vector2, radius: f32) -> bool {
+    let dx = point.x - center.x
+    let dy = point.y - center.y
+    dx*dx + dy*dy <= radius*radius
+}
+
+/// Test the open interior using barycentric coordinates.
+pub fn check_collision_point_triangle(point: Vector2, p1: Vector2, p2: Vector2, p3: Vector2) -> bool {
+    let area = (p2.y - p3.y)*(p1.x - p3.x) + (p3.x - p2.x)*(p1.y - p3.y)
+    if area == 0.0 { return false }
+    let dx = point.x - p3.x
+    let dy = point.y - p3.y
+    let alpha = ((p2.y - p3.y)*dx + (p3.x - p2.x)*dy)/area
+    let beta = ((p3.y - p1.y)*dx + (p1.x - p3.x)*dy)/area
+    alpha > 0.0 && beta > 0.0 && 1.0 - alpha - beta > 0.0
+}
+
+/// Count edge crossings of a ray extending to the right of the point.
+pub fn check_collision_point_poly(point: Vector2, points: [Vector2]) -> bool {
+    if points.len() < 3 { return false }
+    let inside = false
+    let prev = points[points.len() - 1]
+    for vertex in points {
+        if (vertex.y > point.y) != (prev.y > point.y) &&
+            point.x < (prev.x - vertex.x)*(point.y - vertex.y)/(prev.y - vertex.y) + vertex.x {
+            inside = !inside
+        }
+        prev = vertex
+    }
+    inside
+}
+
+pub fn check_collision_recs(a: Rectangle, b: Rectangle) -> bool {
+    a.x < b.x + b.width && a.x + a.width > b.x &&
+        a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+pub fn check_collision_circles(center1: Vector2, radius1: f32, center2: Vector2, radius2: f32) -> bool {
+    check_collision_point_circle(center2, center1, radius1 + radius2)
+}
+
+pub fn check_collision_circle_rec(center: Vector2, radius: f32, rec: Rectangle) -> bool {
+    let w = rec.width*0.5
+    let h = rec.height*0.5
+    let dx = (center.x - (rec.x + w)).abs()
+    let dy = (center.y - (rec.y + h)).abs()
+    if dx > w + radius || dy > h + radius { return false }
+    dx <= w || dy <= h || (dx - w)*(dx - w) + (dy - h)*(dy - h) <= radius*radius
+}
+
+/// Intersect two finite segments. Parallel and coincident lines leave the output unchanged.
+pub fn check_collision_lines(a: Vector2, b: Vector2, c: Vector2, d: Vector2, mut collision_point: Vector2) -> bool {
+    let rx = b.x - a.x
+    let ry = b.y - a.y
+    let sx = d.x - c.x
+    let sy = d.y - c.y
+    let det = rx*sy - ry*sx
+    if det.abs() < std.f32.EPSILON { return false }
+    let dx = c.x - a.x
+    let dy = c.y - a.y
+    let t = (dx*sy - dy*sx)/det
+    let u = (dx*ry - dy*rx)/det
+    if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
+        collision_point = Vector2 { x: a.x + t*rx, y: a.y + t*ry }
+        return true
+    }
+    false
+}
+
+pub fn check_collision_point_line(point: Vector2, p1: Vector2, p2: Vector2, threshold: i32) -> bool {
+    let dx = p2.x - p1.x
+    let dy = p2.y - p1.y
+    let cross = (point.x - p1.x)*dy - (point.y - p1.y)*dx
+    if cross.abs() >= threshold.to_f32()*dx.abs().max(dy.abs()) { return false }
+    if dx.abs() >= dy.abs() {
+        p1.x.min(p2.x) <= point.x && point.x <= p1.x.max(p2.x)
+    } else {
+        p1.y.min(p2.y) <= point.y && point.y <= p1.y.max(p2.y)
+    }
+}
+
+pub fn check_collision_circle_line(center: Vector2, radius: f32, p1: Vector2, p2: Vector2) -> bool {
+    let dx = p2.x - p1.x
+    let dy = p2.y - p1.y
+    if dx.abs() + dy.abs() <= std.f32.EPSILON {
+        return check_collision_point_circle(p1, center, radius)
+    }
+    let projection = ((center.x - p1.x)*dx + (center.y - p1.y)*dy)/(dx*dx + dy*dy)
+    let t = projection.clamp(0.0, 1.0)
+    check_collision_point_circle(Vector2 { x: p1.x + t*dx, y: p1.y + t*dy }, center, radius)
+}
+
+pub fn get_collision_rec(a: Rectangle, b: Rectangle) -> Rectangle {
+    let x = a.x.max(b.x)
+    let y = a.y.max(b.y)
+    let right = (a.x + a.width).min(b.x + b.width)
+    let bottom = (a.y + a.height).min(b.y + b.height)
+    if x < right && y < bottom {
+        Rectangle { x, y, width: right - x, height: bottom - y }
+    } else {
+        Rectangle { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    }
+}

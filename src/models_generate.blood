@@ -1,0 +1,123 @@
+// Ported from rmodels.c (raylib 6.5-dev, zlib license).
+namespace raylib
+
+// Allocate only the arrays that belong to the result. Mesh indices are 16-bit.
+priv fn mesh_storage(vertices: u64, triangles: u64, indexed: bool) -> Mesh {
+    if vertices == 0 || vertices > std.i32.MAX.to_u64() / 16 || triangles > std.i32.MAX.to_u64() / 6 ||
+        (indexed && vertices > 65536) { return empty_mesh() }
+    let mesh = empty_mesh()
+    mesh.vertex_count = vertices.to_i32()
+    mesh.triangle_count = triangles.to_i32()
+    mesh.data.vertices = Vec.filled(vertices * 3, 0.0)
+    mesh.data.normals = Vec.filled(vertices * 3, 0.0)
+    mesh.data.texcoords = Vec.filled(vertices * 2, 0.0)
+    if indexed { mesh.data.indices = Vec.filled(triangles * 3, 0) }
+    mesh
+}
+
+priv fn mesh_set_point(mut mesh: Mesh, i: u64, pt: Vector3, normal: Vector3, uv: Vector2) {
+    mesh_write_vec3(mut mesh.data.vertices, i, pt)
+    mesh_write_vec3(mut mesh.data.normals, i, normal)
+    mesh.data.texcoords[i * 2] = uv.x
+    mesh.data.texcoords[i * 2 + 1] = uv.y
+}
+
+priv fn mesh_set_triangle(mut mesh: Mesh, i: u64, a: u64, b: u64, c: u64) {
+    mesh.data.indices[i * 3] = a.to_u16()
+    mesh.data.indices[i * 3 + 1] = b.to_u16()
+    mesh.data.indices[i * 3 + 2] = c.to_u16()
+}
+
+priv fn mesh_polygon(sides: i32, radius: f32) -> Mesh {
+    if sides < 3 { return empty_mesh() }
+    let mesh = mesh_storage(sides.to_u64() * 3, sides.to_u64(), false)
+    if mesh.vertex_count == 0 { return mesh }
+    let up = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    let step = 360.0 / sides.to_f32()
+    let angle: f32 = 0.0
+    let prev = Vector3 { x: 0.0, y: 0.0, z: radius }
+    for i in 0..sides.to_u64() {
+        angle += step
+        let (s, c) = std.f32.sin_cos(DEG2RAD * angle)
+        let next = Vector3 { x: s * radius, y: 0.0, z: c * radius }
+        mesh_set_point(mut mesh, i * 3, vector3_zero(), up, vector2_zero())
+        mesh_set_point(mut mesh, i * 3 + 1, prev, up, vector2_zero())
+        mesh_set_point(mut mesh, i * 3 + 2, next, up, vector2_zero())
+        prev = next
+    }
+    mesh
+}
+
+pub fn gen_mesh_poly(sides: i32, radius: f32) -> Mesh needs { Backend } {
+    let mesh = mesh_polygon(sides, radius)
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+priv fn mesh_plane(width: f32, length: f32, res_x: i32, res_z: i32) -> Mesh {
+    if res_x < 1 || res_z < 1 { return empty_mesh() }
+    let columns = res_x.to_u64() + 1
+    let rows = res_z.to_u64() + 1
+    let mesh = mesh_storage(columns * rows, res_x.to_u64() * res_z.to_u64() * 2, true)
+    if mesh.vertex_count == 0 { return mesh }
+    let up = Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+    for z in 0..rows {
+        let v = z.to_f32() / res_z.to_f32()
+        for x in 0..columns {
+            let u = x.to_f32() / res_x.to_f32()
+            let vertex = z * columns + x
+            let pos = Vector3 { x: (u - 0.5) * width, y: 0.0, z: (v - 0.5) * length }
+            mesh_set_point(mut mesh, vertex, pos, up, Vector2 { x: u, y: v })
+            if x + 1 < columns && z + 1 < rows {
+                let t = (z * (columns - 1) + x) * 2
+                mesh_set_triangle(mut mesh, t, vertex + columns, vertex + 1, vertex)
+                mesh_set_triangle(mut mesh, t + 1, vertex + columns, vertex + columns + 1, vertex + 1)
+            }
+        }
+    }
+    mesh
+}
+
+/// Generate an indexed XZ plane with res_x by res_z cells. Limit the grid to 65536 vertices.
+pub fn gen_mesh_plane(width: f32, length: f32, res_x: i32, res_z: i32) -> Mesh needs { Backend } {
+    let mesh = mesh_plane(width, length, res_x, res_z)
+    upload_mesh(mut mesh, false)
+    mesh
+}
+
+priv fn mesh_cube(width: f32, height: f32, length: f32) -> Mesh {
+    let mesh = mesh_storage(24, 12, true)
+    if mesh.vertex_count == 0 { return mesh }
+    let p = cube_corners(width, height, length)
+    // Duplicate corners on each face so edges have independent normals and UVs.
+    let order: [u64; 24] = [
+        0, 1, 2, 3,  4, 7, 6, 5,  7, 3, 2, 6,
+        4, 5, 1, 0,  5, 6, 2, 1,  4, 0, 3, 7
+    ]
+    let normals: [Vector3; 6] = [
+        Vector3 { x: 0.0, y: 0.0, z: 1.0 }, Vector3 { x: 0.0, y: 0.0, z: -1.0 },
+        Vector3 { x: 0.0, y: 1.0, z: 0.0 }, Vector3 { x: 0.0, y: -1.0, z: 0.0 },
+        Vector3 { x: 1.0, y: 0.0, z: 0.0 }, Vector3 { x: -1.0, y: 0.0, z: 0.0 }
+    ]
+    let uv: [Vector2; 4] = [
+        Vector2 { x: 0.0, y: 0.0 }, Vector2 { x: 1.0, y: 0.0 },
+        Vector2 { x: 1.0, y: 1.0 }, Vector2 { x: 0.0, y: 1.0 }
+    ]
+    let uv_starts: [u64; 6] = [0, 1, 3, 2, 1, 0]
+    for face in 0..6 {
+        let base = face * 4
+        for corner in 0..4 {
+            let i = base + corner
+            mesh_set_point(mut mesh, i, p[order[i]], normals[face], uv[(uv_starts[face] + corner) % 4])
+        }
+        mesh_set_triangle(mut mesh, face * 2, base, base + 1, base + 2)
+        mesh_set_triangle(mut mesh, face * 2 + 1, base, base + 2, base + 3)
+    }
+    mesh
+}
+
+pub fn gen_mesh_cube(width: f32, height: f32, length: f32) -> Mesh needs { Backend } {
+    let mesh = mesh_cube(width, height, length)
+    upload_mesh(mut mesh, false)
+    mesh
+}

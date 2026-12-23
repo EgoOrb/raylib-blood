@@ -1,0 +1,85 @@
+// Adapted from raylib's rtextures.c. See LICENSE for the original notice.
+namespace raylib
+
+// stb consumes byte channels. Preserve byte formats and convert packed and
+// floating-point pixels into a temporary RGBA image only when needed.
+priv fn byte_format(f: i32) -> bool {
+    f == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE || f == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA ||
+        f == PIXELFORMAT_UNCOMPRESSED_R8G8B8 || f == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+}
+
+priv fn export_rgba(image: Image) -> Image {
+    let out = allocate_image(image.width, image.height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if !has_pixels(out) { return out }
+    for i in 0..(image.width*image.height) { write_color(mut out, i, read_color(image, i)) }
+    out
+}
+
+/// Encode a PNG into owned bytes. An empty vector indicates failure.
+pub fn export_image_to_memory(image: Image, file_type: str) -> Vec<u8> needs { Backend } {
+    if !std.text.eq_ignore_ascii_case(file_type, ".png") || !has_pixels(image) { return [] }
+    if !byte_format(image.format) { return encode_png(export_rgba(image)) }
+    encode_png(image)
+}
+
+priv fn encode_png(image: Image) -> Vec<u8> needs { Backend } {
+    let count: i32 = 0
+    let .Some(data) = Backend.encode_png(image.data, image.width, image.height, image_channels(image.format), mut count)
+        else { return [] }
+    take_native_bytes(data, count)
+}
+
+/// Save the base image level as PNG, BMP, QOI, or headerless raw pixel data.
+pub fn export_image(image: Image, file_name: str) -> bool needs { Backend } {
+    if !is_image_valid(image) { return false }
+    let kind = std.text.ascii_lower_str(get_file_extension(file_name).clone())
+    if (kind == ".png" || kind == ".bmp") && !byte_format(image.format) {
+        if !has_pixels(image) { return false }
+        return export_pixels(export_rgba(image), kind, file_name)
+    }
+    export_pixels(image, kind, file_name)
+}
+
+priv fn export_pixels(image: Image, kind: str, file_name: str) -> bool needs { Backend } {
+    let size = get_pixel_data_size(image.width, image.height, image.format)
+    if size <= 0 || size.to_u64() > image.data.len() { return false }
+    if kind == ".raw" { return save_file_data(file_name, image.data[..size.to_u64()]) }
+    if !byte_format(image.format) { return false }
+    if kind == ".bmp" {
+        provide { std.mem.Arena } {
+            return Backend.encode_bmp(as_cstr(file_name), image.data, image.width, image.height, image_channels(image.format))
+        }
+    }
+    if kind == ".png" {
+        let data = encode_png(image)
+        return !data.is_empty() && save_file_data(file_name, data)
+    }
+    if kind == ".qoi" {
+        let count: i32 = 0
+        let .Some(ptr) = Backend.encode_qoi(image.data, image.width, image.height, image_channels(image.format), mut count)
+            else { return false }
+        let data = take_native_bytes(ptr, count)
+        return !data.is_empty() && save_file_data(file_name, data)
+    }
+    false
+}
+
+pub fn export_image_as_code(image: Image, file_name: str) -> bool needs { Backend } {
+    if !is_image_valid(image) { return false }
+    let size = get_pixel_data_size(image.width, image.height, image.format)
+    if size <= 0 { return false }
+    let name = export_identifier(get_file_name_without_ext(file_name))
+    let text = std.bytes.Bytes.new()
+    text.push_str("// Image data exported by raylib-blood.\n\n")
+    text.push_str("#define ${name}_WIDTH    ${image.width}\n")
+    text.push_str("#define ${name}_HEIGHT   ${image.height}\n")
+    text.push_str("#define ${name}_FORMAT   ${image.format}\n\n")
+    text.push_str("static unsigned char ${name}_DATA[$size] = {\n    ")
+    for i in 0..size.to_u64() {
+        if i > 0 { text.push_str(if i%20 == 0 { ",\n    " } else { ", " }) }
+        text.push_str("0x")
+        text.push_hex(image.data[i].to_u64(), 2, .Lower)
+    }
+    text.push_str("\n};\n")
+    save_file_text(file_name, text.to_str() ?? "")
+}

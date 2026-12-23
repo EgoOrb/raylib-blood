@@ -1,0 +1,131 @@
+namespace raylib
+
+/// Typed arguments keep expansion independent of C varargs.
+pub enum FormatArg {
+    Int { value: i64 }
+    UInt { value: u64 }
+    Float { value: f64 }
+    Text { value: str }
+}
+
+priv fn radix_digits(value: u64, base: u64, upper: bool) -> str {
+    let v = value
+    let out = ""
+    let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    let place: u64 = 1
+    while place <= v/base { place *= base }
+    while place > 0 {
+        let index = v/place
+        out.push(digits[index..index + 1])
+        v %= place
+        place /= base
+    }
+    out
+}
+
+priv fn field_number(fmt: str, mut i: u64) -> u64 {
+    let n: u64 = 0
+    while i < fmt.len() && std.text.is_ascii_digit(fmt.byte(i)) {
+        n = std.num.min(1024, n*10 + (fmt.byte(i) - '0').to_u64())
+        i += 1
+    }
+    n
+}
+
+priv fn field_value(arg: FormatArg, spec: u8, precision: Option<u64>) -> str {
+    match arg {
+        .Int(n) => {
+            if spec == 'c' { return std.text.from_scalar(scalar(std.num.clamp(n, -1, 0x110000).to_i32())) }
+            "$n"
+        }
+        .UInt(n) => {
+            if spec == 'x' || spec == 'X' { return radix_digits(n, 16, spec == 'X') }
+            if spec == 'o' { return radix_digits(n, 8, false) }
+            "$n"
+        }
+        .Float(x) => {
+            let places = std.num.min(precision ?? 6, 18)
+            if spec == 'e' || spec == 'E' {
+                let s = std.text.fmt_f64_sci(x, places)
+                if spec == 'E' { return text_to_upper(s) }
+                return s
+            }
+            if spec == 'g' || spec == 'G' {
+                let s = ""
+                std.text.push_f64_shortest(mut s, x)
+                return s
+            }
+            std.text.fmt_f64_fixed_ties_even(x, places)
+        }
+        .Text(s) => {
+            let n = std.num.min(s.len(), precision ?? s.len())
+            s[0..s.floor_char_boundary(n)].clone()
+        }
+    }
+}
+
+/// Expand printf-style fields. Unknown or missing fields remain visible.
+/// Blood string interpolation works directly with draw_text and trace_log.
+pub fn text_format(fmt: str, args: [FormatArg]) -> str {
+    let out = ""
+    let i: u64 = 0
+    let arg: u64 = 0
+    while i < fmt.len() {
+        let start = std.bytes.find_byte(fmt, i, fmt.len(), '%')
+        out.push(fmt[i..start])
+        if start == fmt.len() { break }
+        i = start + 1
+        if i < fmt.len() && fmt.byte(i) == '%' {
+            out.push("%")
+            i += 1
+            continue
+        }
+        let left = false
+        let signed = false
+        let zero = false
+        while i < fmt.len() {
+            let flag = fmt.byte(i)
+            if flag == '-' { left = true }
+            else if flag == '+' { signed = true }
+            else if flag == '0' { zero = true }
+            else { break }
+            i += 1
+        }
+        let width = field_number(fmt, mut i)
+        let precision: Option<u64> = .None
+        if i < fmt.len() && fmt.byte(i) == '.' {
+            i += 1
+            precision = .Some(field_number(fmt, mut i))
+        }
+        while i < fmt.len() && (fmt.byte(i) == 'l' || fmt.byte(i) == 'h' || fmt.byte(i) == 'z') { i += 1 }
+        if i == fmt.len() || arg >= args.len() {
+            out.push(fmt[start..fmt.len()])
+            break
+        }
+        let spec = fmt.byte(i)
+        if std.bytes.find_byte("diucxXofFeEgGs", 0, 14, spec) == 14 {
+            out.push(fmt[start..i])
+            continue
+        }
+        let s = field_value(args[arg], spec, precision)
+        arg += 1
+        i += 1
+        let negative = s.starts_with("-") && spec != 's'
+        let plus = signed && !negative && spec != 's'
+        let extra: u64 = if plus { 1 } else { 0 }
+        let pad = width - std.num.min(width, s.len() + extra)
+        if !left && !zero { out.push(std.text.repeat(" ", pad)) }
+        if plus { out.push("+") }
+        if !left && zero {
+            if negative { out.push("-") }
+            out.push(std.text.repeat("0", pad))
+            if negative { out.push(s[1..s.len()]) } else { out.push(s) }
+        } else { out.push(s) }
+        if left { out.push(std.text.repeat(" ", pad)) }
+    }
+    out
+}
+
+pub fn trace_log_format(level: i32, fmt: str, args: [FormatArg]) needs { Backend } {
+    trace_log(level, text_format(fmt, args))
+}

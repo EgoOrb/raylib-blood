@@ -1,0 +1,83 @@
+namespace raylib
+
+pub fn init_audio_device() needs { Backend } {
+    if !is_audio_device_ready() { Backend.audio_open() }
+}
+
+/// Release the stream, sound and music owners before closing the mixer.
+pub fn close_audio_device() needs { Backend } { Backend.audio_close() }
+
+pub fn is_audio_stream_valid(stream: AudioStream) -> bool {
+    !stream.raw.buffer.is_null() && stream.raw.sample_rate > 0 && stream.raw.sample_size > 0 && stream.raw.channels > 0
+}
+
+pub fn audio_stream_channels(stream: AudioStream) -> u32 { stream.raw.channels }
+pub fn audio_stream_sample_size(stream: AudioStream) -> u32 { stream.raw.sample_size }
+pub fn audio_stream_sample_rate(stream: AudioStream) -> u32 { stream.raw.sample_rate }
+pub fn sound_stream(sound: Sound) -> view AudioStream { sound.stream }
+pub fn music_stream(music: Music) -> view AudioStream { music.stream }
+pub fn sound_frames(sound: Sound) -> u32 { sound.frame_count }
+
+pub fn unload_audio_stream(move stream: AudioStream) needs { Backend } {
+    let AudioStream { raw } = stream
+    if !raw.buffer.is_null() { Backend.audio_release(raw.buffer) }
+}
+
+pub fn play_audio_stream(stream: AudioStream) needs { Backend } {
+    if is_audio_stream_valid(stream) { Backend.play_buffer(stream.raw.buffer) }
+}
+pub fn stop_audio_stream(stream: AudioStream) needs { Backend } {
+    if is_audio_stream_valid(stream) { Backend.stop_buffer(stream.raw.buffer) }
+}
+pub fn pause_audio_stream(stream: AudioStream) needs { Backend } {
+    if is_audio_stream_valid(stream) { Backend.pause_buffer(stream.raw.buffer) }
+}
+pub fn resume_audio_stream(stream: AudioStream) needs { Backend } {
+    if is_audio_stream_valid(stream) { Backend.resume_buffer(stream.raw.buffer) }
+}
+pub fn is_audio_stream_playing(stream: AudioStream) -> bool needs { Backend } {
+    is_audio_stream_valid(stream) && Backend.playing(stream.raw.buffer)
+}
+pub fn set_audio_stream_volume(stream: AudioStream, volume: f32) needs { Backend } {
+    if is_audio_stream_valid(stream) { Backend.buffer_volume(stream.raw.buffer, volume) }
+}
+pub fn set_audio_stream_pitch(stream: AudioStream, pitch: f32) needs { Backend } {
+    if is_audio_stream_valid(stream) { Backend.buffer_pitch(stream.raw.buffer, pitch) }
+}
+pub fn set_audio_stream_pan(stream: AudioStream, pan: f32) needs { Backend } {
+    if is_audio_stream_valid(stream) { Backend.buffer_pan(stream.raw.buffer, pan) }
+}
+
+pub fn update_audio_stream(stream: AudioStream, data: [u8]) needs { Backend } {
+    if !is_audio_stream_valid(stream) || data.is_empty() { return }
+    let raw = stream.raw
+    let stride = raw.channels.to_u64()*(raw.sample_size/8).to_u64()
+    let count = data.len()/stride
+    if data.len()%stride != 0 || count > Backend.audio_progress(raw.buffer).size.to_u64()/2 { return }
+    Backend.audio_update(raw.buffer, data)
+}
+
+pub fn load_sound(file_name: str) -> Sound needs { Backend } { load_sound_from_wave(load_wave(file_name)) }
+
+pub fn is_sound_valid(sound: Sound) -> bool { sound.frame_count > 0 && is_audio_stream_valid(sound.stream) }
+
+pub fn unload_sound(move sound: Sound) needs { Backend } {
+    let Sound { stream, .. } = sound
+    unload_audio_stream(move stream)
+}
+
+/// Sound playback uses interleaved stereo floats. A partial frame is invalid.
+pub fn update_sound(sound: Sound, data: [f32]) needs { Backend } {
+    if !is_sound_valid(sound) || data.is_empty() || data.len()%2 != 0 { return }
+    if data.len()/2 > sound.frame_count.to_u64() { return }
+    Backend.sound_update(sound.stream.raw.buffer, data)
+}
+
+pub fn play_sound(sound: Sound) needs { Backend } { play_audio_stream(sound.stream) }
+pub fn stop_sound(sound: Sound) needs { Backend } { stop_audio_stream(sound.stream) }
+pub fn pause_sound(sound: Sound) needs { Backend } { pause_audio_stream(sound.stream) }
+pub fn resume_sound(sound: Sound) needs { Backend } { resume_audio_stream(sound.stream) }
+pub fn is_sound_playing(sound: Sound) -> bool needs { Backend } { is_audio_stream_playing(sound.stream) }
+pub fn set_sound_volume(sound: Sound, volume: f32) needs { Backend } { set_audio_stream_volume(sound.stream, volume) }
+pub fn set_sound_pitch(sound: Sound, pitch: f32) needs { Backend } { set_audio_stream_pitch(sound.stream, pitch) }
+pub fn set_sound_pan(sound: Sound, pan: f32) needs { Backend } { set_audio_stream_pan(sound.stream, pan) }

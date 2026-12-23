@@ -1,0 +1,306 @@
+namespace raylib
+
+priv extern service ImageReference {
+    fn run(n: i32, w: i32, h: i32, format: i32, levels: i32, mut out: [u8]) -> bool = "ref_case"
+    fn filter(fmt: i32, kind: i32, w: i32, h: i32, format: i32, levels: i32, mut out: [u8]) -> bool = "ref_filter"
+    fn hooks(on: bool) = "ref_storage_hooks"
+    @c_symbol("ref_read_bytes")
+    fn read_bytes() -> std.ffi.CFn<fn([u8], mut [u8]) -> i32>
+    @c_symbol("ref_read_text")
+    fn read_string() -> std.ffi.CFn<fn([u8], mut [u8]) -> i32>
+    @c_symbol("ref_write_bytes")
+    fn write_bytes() -> std.ffi.CFn<fn([u8], [u8]) -> bool>
+    @c_symbol("ref_write_text")
+    fn write_string() -> std.ffi.CFn<fn([u8], [u8]) -> bool>
+    @c_symbol("ref_trace")
+    fn logger() -> std.ffi.CFn<fn(i32, [u8]) -> ()>
+    fn received(level: i32, message: [u8]) = "ref_trace_received"
+    fn emit() -> bool = "ref_emit_trace"
+}
+
+priv fn native_case(n: i32) -> Image needs { Backend } {
+    let a = RED
+    let b = Color { r: 98, g: 150, b: 240, a: 128 }
+    let c = Color { r: 255, g: 220, b: 10, a: 165 }
+    let im = gen_image_checked(31, 17, 4, 3, a, b)
+    if n >= 100 {
+        image_format(mut im, (n - 100)/13 + 1)
+        image_format(mut im, (n - 100)%13 + 1)
+        return im
+    }
+    let p = Vector2 { x: -1.0, y: 2.0 }
+    let q = Vector2 { x: 12.0, y: 13.0 }
+    let r = Vector2 { x: 20.0, y: 4.0 }
+    let rec = image_rect(2, 4, 13, 7)
+    match n {
+        1 => {
+            return gen_image_gradient_linear(31, 17, 60, a, b)
+        }
+        2 => {
+            return gen_image_gradient_radial(31, 17, 0.2, a, b)
+        }
+        3 => {
+            return gen_image_gradient_square(31, 17, 0.2, a, b)
+        }
+        4 => {
+            return gen_image_perlin_noise(31, 17, 2, 4, 1.3)
+        }
+        5 => image_draw_line(mut im, 39, -4, -1, 18, c)
+        6 => image_draw_line_ex(mut im, p, q, 4, b)
+        7 => image_draw_triangle_gradient(mut im, p, q, r, a, b, c)
+        8 => image_draw_triangle(mut im, r, q, p, b)
+        9 => image_draw_rectangle_pro(mut im, rec, p, 41.0, c)
+        10 => image_draw_rectangle_gradient_ex(mut im, rec, c, a, b, WHITE)
+        11 => image_draw_rectangle_lines_ex(mut im, rec, 2, c)
+        12 => image_draw_circle_v(mut im, q, 5, c)
+        13 => image_draw_circle_lines_v(mut im, r, 6, c)
+        14 => image_draw_circle_gradient(mut im, q, 9.0, a, c)
+        15 => image_rotate(mut im, 60)
+        16 => {
+            image_flip_horizontal(mut im)
+            image_rotate_cw(mut im)
+            image_flip_vertical(mut im)
+        }
+        17 => image_resize_canvas(mut im, 40, 19, 3, -4, b)
+        18 => image_resize_nn(mut im, 23, 9)
+        19 => image_resize(mut im, 23, 9)
+        20 => image_alpha_clear(mut im, c, 0.7)
+        21 => image_alpha_premultiply(mut im)
+        22 => {
+            image_color_invert(mut im)
+            image_color_tint(mut im, b)
+            image_color_contrast(mut im, 20)
+            image_color_brightness(mut im, 10)
+        }
+        23 => image_blur_gaussian(mut im, 3)
+        24 => image_dither(mut im, 5, 6, 5, 0)
+        25 => image_kernel_convolution(mut im, [0.0, 0.2, 0.0, 0.2, 0.2, 0.2, 0.0, 0.2, 0.0])
+        26 => {
+            let src = gen_image_checked(17, 9, 1, 1, a, b)
+            image_draw_image_pro(mut im, src, rec, image_rect(12, 11, 15, 13), p, 26.0, c)
+        }
+        27 => {
+            let src = gen_image_checked(17, 9, 1, 1, a, b)
+            image_draw_image_pro(mut im, src, rec, Rectangle { x: -1.6, y: 11.0, width: 15.0, height: 13.0 }, p, 0.0, c)
+        }
+        28 => {
+            let mask = gen_image_checked(31, 17, 2, 4, b, c)
+            image_alpha_mask(mut im, mask)
+        }
+        29 => image_mipmaps(mut im)
+        30 => image_crop(mut im, Rectangle { x: -1.2, y: 4.5, width: 11.8, height: 9.9 })
+        31 => {
+            image_format(mut im, 3)
+            image_resize_nn(mut im, 15, 14)
+        }
+        32 => {
+            image_format(mut im, 9)
+            image_resize(mut im, 16, 15)
+        }
+        33 => {
+            image_format(mut im, 2)
+            image_alpha_clear(mut im, c, 0.7)
+        }
+        34 => {
+            image_format(mut im, 11)
+            image_color_brightness(mut im, 30)
+        }
+        35 => {
+            image_format(mut im, 12)
+            image_dither(mut im, 4, 4, 4, 4)
+        }
+        36 => {
+            image_format(mut im, 5)
+            image_blur_gaussian(mut im, 1)
+        }
+        37 => {
+            image_format(mut im, 12)
+            image_color_replace(mut im, c, b)
+        }
+        _ => ()
+    }
+    im
+}
+
+priv fn native_filter(fmt: i32, n: i32) -> Image needs { Backend } {
+    let a = RED
+    let b = Color { r: 98, g: 150, b: 240, a: 128 }
+    let c = Color { r: 255, g: 220, b: 10, a: 165 }
+    let im = gen_image_gradient_linear(31, 17, 35, a, b)
+    image_format(mut im, fmt)
+    let p = Vector2 { x: -1.6, y: 2.4 }
+    let q = Vector2 { x: 12.25, y: 13.7 }
+    let r = Vector2 { x: 20.3, y: 4.2 }
+    let rec = Rectangle { x: 2.2, y: 4.4, width: 13.5, height: 7.3 }
+    match n {
+        1 => image_alpha_clear(mut im, c, 0.7)
+        2 => image_alpha_premultiply(mut im)
+        3 => image_blur_gaussian(mut im, 2)
+        4 => image_color_invert(mut im)
+        5 => image_color_tint(mut im, b)
+        6 => image_color_brightness(mut im, -50)
+        7 => image_color_contrast(mut im, 55)
+        8 => image_color_replace(mut im, c, b)
+        9 => image_draw_line_ex(mut im, p, q, 3, b)
+        10 => image_draw_triangle_gradient(mut im, p, q, r, a, b, c)
+        11 => image_draw_triangle(mut im, r, q, p, b)
+        12 => image_draw_rectangle_pro(mut im, rec, p, 41.0, c)
+        13 => image_draw_rectangle_gradient_ex(mut im, rec, c, a, b, WHITE)
+        14 => image_draw_rectangle_lines_ex(mut im, rec, 2, c)
+        15 => image_draw_circle_v(mut im, q, 5, c)
+        16 => image_draw_circle_lines_v(mut im, r, 6, c)
+        17 => image_draw_circle_gradient(mut im, q, 9.0, a, c)
+        18 => image_resize(mut im, 22, 9)
+        19 => image_resize_nn(mut im, 22, 9)
+        20 => image_resize_canvas(mut im, 40, 19, 3, -4, b)
+        21 => image_rotate(mut im, 60)
+        22 => {
+            let mip = image_from_channel(im, 1)
+            return mip
+        }
+        23 => image_dither(mut im, 5, 6, 5, 0)
+        24 => image_mipmaps(mut im)
+        25 => {
+            let mask = gen_image_checked(31, 17, 2, 4, b, c)
+            image_alpha_mask(mut im, mask)
+        }
+        26 => {
+            let src = gen_image_checked(17, 9, 1, 1, a, b)
+            image_draw_image_pro(mut im, src, rec, image_rect(12, 11, 15, 13), p, 26.0, c)
+        }
+        27 => image_kernel_convolution(mut im, [0.0, 0.2, 0.0, 0.2, 0.2, 0.2, 0.0, 0.2, 0.0])
+        _ => ()
+    }
+    im
+}
+
+priv fn compare_pixels(n: i32, fmt: i32, actual: Image) needs { ImageReference } {
+    let size = mip_bytes(actual.width, actual.height, actual.format, actual.mipmaps)
+    assert size > 0 && actual.data.len() == size.to_u64()
+    let expected = Vec.zeroed_u8(size.to_u64())
+    let out = expected.slice_mut(0, size.to_u64())
+    if fmt == 0 {
+        assert ImageReference.run(n, actual.width, actual.height, actual.format, actual.mipmaps, mut out)
+    } else {
+        assert ImageReference.filter(fmt, n, actual.width, actual.height, actual.format, actual.mipmaps, mut out)
+    }
+    for i in 0..size.to_u64() {
+        let a = expected[i]
+        let b = actual.data[i]
+        if a != b {
+            dbg("case $n, format $fmt, byte $i, raylib $a, Blood $b")
+            assert a == b
+        }
+    }
+}
+
+test "reference parity for generated images, pixel conversions and drawing" {
+    provide { ImageReference, Backend } {
+        for k in 0..269 {
+            if k >= 38 && k < 100 { continue }
+            let n = k.to_i32()
+            compare_pixels(n, 0, native_case(n))
+        }
+    }
+}
+
+test "reference parity for 28 filters in 13 pixel formats" {
+    provide { ImageReference, Backend } {
+        for n in 0..28 {
+            for fmt in 1..=13 {
+                let f = fmt.to_i32()
+                let i = n.to_i32()
+                compare_pixels(i, f, native_filter(f, i))
+            }
+        }
+    }
+}
+
+test "reference parity for file callback success and failure" {
+    provide { ImageReference, Backend } {
+        ImageReference.hooks(true)
+        defer ImageReference.hooks(false)
+        let bytes = load_file_data("virtual")
+        defer unload_file_data(move bytes)
+        assert bytes.len() == 2 && bytes[0] == 23
+        assert (read_text("virtual") ?? "") == "abc"
+        assert save_file_text("virtual", "abc")
+        assert save_file_data("virtual", [1, 2, 3])
+        assert !save_file_data("missing", [1, 2, 3])
+        assert !save_file_text("missing", "abc")
+        assert read_text("package.blood").is_none()
+        assert load_file_data("package.blood").is_empty()
+    }
+}
+
+@c_fn("ref_read_bytes")
+priv fn load_sample_bytes(path: [u8], mut out: [u8]) -> i32 {
+    if !path.eq("bytes") { return -1 }
+    if out.len() == 0 { return 3 }
+    if out.len() != 3 { return -1 }
+    out[0] = 4
+    out[1] = 0
+    out[2] = 9
+    3
+}
+
+@c_fn("ref_read_text")
+priv fn load_sample_text(path: [u8], mut out: [u8]) -> i32 {
+    if path.eq("empty") { return 0 }
+    if path.eq("bad-size") { return if out.len() == 0 { 1 } else { 2 } }
+    if path.eq("nul") {
+        if out.len() == 1 { out[0] = 0 }
+        return 1
+    }
+    if !path.eq("text") { return -1 }
+    let content = "abcλ"
+    if out.len() > 0 { let _ = std.slice.copy_bytes(mut out, content) }
+    content.len().to_i32()
+}
+
+@c_fn("ref_write_bytes")
+priv fn save_sample_bytes(path: [u8], contents: [u8]) -> bool {
+    path.eq("bytes") && contents.eq([4, 0, 9])
+}
+
+@c_fn("ref_write_text")
+priv fn save_sample_text(path: [u8], contents: [u8]) -> bool {
+    path.eq("text") && contents.eq("abcλ")
+}
+
+@c_fn("ref_trace")
+priv fn record_sample_trace(level: i32, message: [u8]) {
+    provide { ImageReference } { ImageReference.received(level, message) }
+}
+
+test "Blood file handlers receive bounded slices and reject inconsistent reads" {
+    provide { ImageReference, Backend } {
+        set_load_file_data_callback(.Some(ImageReference.read_bytes()))
+        set_load_file_text_callback(.Some(ImageReference.read_string()))
+        set_save_file_data_callback(.Some(ImageReference.write_bytes()))
+        set_save_file_text_callback(.Some(ImageReference.write_string()))
+        let data = load_file_data("bytes")
+        assert data.view_of().eq([4, 0, 9])
+        assert save_file_data("bytes", data) && !save_file_data("bytes", [4, 9])
+        assert (load_file_text("text") ?? "") == "abcλ"
+        assert save_file_text("text", "abcλ") && !save_file_text("missing", "abcλ")
+        assert load_file_text("empty").is_some()
+        assert load_file_text("bad-size").is_none() && load_file_text("nul").is_none()
+        assert load_file_text("package.blood").is_none()
+        assert load_file_data("package.blood").is_empty()
+        set_save_file_text_callback(.None)
+        set_save_file_data_callback(.None)
+        set_load_file_text_callback(.None)
+        set_load_file_data_callback(.None)
+        assert load_file_text("package.blood").is_some()
+        assert !load_file_data("package.blood").is_empty()
+    }
+}
+
+test "trace bridge formats native arguments and delivers long messages intact" {
+    provide { ImageReference, Backend } {
+        set_trace_log_callback(.Some(ImageReference.logger()))
+        defer set_trace_log_callback(.None)
+        assert ImageReference.emit()
+    }
+}

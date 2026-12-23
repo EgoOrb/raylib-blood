@@ -1,0 +1,24 @@
+namespace raylib
+
+/// The fill callback gets exactly the writable bytes of the requested PCM frames.
+/// Passing .None disconnects it. A processor instead receives interleaved stereo floats.
+pub fn set_audio_stream_callback(stream: AudioStream, callback: Option<std.ffi.CFn<fn(mut [u8]) -> ()>>) -> bool needs { Backend } {
+    if !is_audio_stream_valid(stream) { return false }
+    Backend.audio_callback(stream.raw.buffer, callback)
+}
+
+pub fn attach_audio_stream_processor(stream: AudioStream, processor: std.ffi.CFn<fn(mut [f32]) -> ()>) -> bool needs { Backend } {
+    is_audio_stream_valid(stream) && Backend.audio_processor(.Some(stream.raw.buffer), processor, true)
+}
+
+pub fn detach_audio_stream_processor(stream: AudioStream, processor: std.ffi.CFn<fn(mut [f32]) -> ()>) -> bool needs { Backend } {
+    is_audio_stream_valid(stream) && Backend.audio_processor(.Some(stream.raw.buffer), processor, false)
+}
+
+pub fn attach_audio_mixed_processor(processor: std.ffi.CFn<fn(mut [f32]) -> ()>) -> bool needs { Backend } {
+    Backend.audio_processor(.None, processor, true)
+}
+
+pub fn detach_audio_mixed_processor(processor: std.ffi.CFn<fn(mut [f32]) -> ()>) -> bool needs { Backend } {
+    Backend.audio_processor(.None, processor, false)
+}

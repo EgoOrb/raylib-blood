@@ -1,0 +1,177 @@
+// Adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+/// Owned pixel storage. Only the image operations can change the layout or resize the buffer.
+pub struct Image {
+    priv data: Vec<u8>
+    priv width: i32
+    priv height: i32
+    priv mipmaps: i32
+    priv format: i32
+}
+
+priv fn empty_image() -> Image {
+    Image { data: [], width: 0, height: 0, mipmaps: 0, format: 0 }
+}
+
+pub fn image_width(image: Image) -> i32 { image.width }
+pub fn image_height(image: Image) -> i32 { image.height }
+pub fn image_mipmap_count(image: Image) -> i32 { image.mipmaps }
+pub fn image_pixel_format(image: Image) -> i32 { image.format }
+
+/// Borrow all stored levels or animation frames without copying them.
+pub fn image_bytes(image: Image) -> [u8] { image.data.view_of() }
+pub fn image_bytes_mut(mut image: Image) -> [u8] { image.data.slice_mut(0, image.data.len()) }
+
+/// Take ownership of a tightly packed mip chain. A layout mismatch returns an invalid image.
+pub fn image_from_bytes(move data: Vec<u8>, width: i32, height: i32, format: i32, mipmaps: i32) -> Image {
+    let size = mip_bytes(width, height, format, mipmaps)
+    if size == 0 || data.len() != size.to_u64() { return empty_image() }
+    Image { data, width, height, format, mipmaps }
+}
+
+pub fn is_image_valid(image: Image) -> bool {
+    let size = mip_bytes(image.width, image.height, image.format, image.mipmaps)
+    size > 0 && image.data.len() >= size.to_u64()
+}
+
+// CPU sampling addresses only the first uncompressed level.
+priv fn has_pixels(image: Image) -> bool {
+    if image.mipmaps < 1 || pixel_bytes(image.format) == 0 { return false }
+    let size = get_pixel_data_size(image.width, image.height, image.format)
+    size > 0 && image.data.len() >= size.to_u64()
+}
+
+priv fn allocate_image(width: i32, height: i32, format: i32) -> Image {
+    let size = get_pixel_data_size(width, height, format)
+    if size == 0 { return empty_image() }
+    let data = Vec.zeroed_u8(size.to_u64())
+    Image { data, width, height, mipmaps: 1, format }
+}
+
+/// End ownership early. Otherwise Blood releases the buffer at scope exit.
+pub fn unload_image(move image: Image) { let _ = move image }
+
+// Callers have validated the layout and clipped the pixel index.
+priv fn pixel_at(image: Image, index: i32) -> [u8] {
+    let stride = pixel_bytes(image.format).to_u64()
+    let start = index.to_u64()*stride
+    image.data.view_of()[start..start + stride]
+}
+
+priv fn pixel_at_mut(mut image: Image, index: i32) -> [u8] {
+    let stride = pixel_bytes(image.format).to_u64()
+    let start = index.to_u64()*stride
+    image.data.slice_mut(start, start + stride)
+}
+
+priv fn read_color(image: Image, index: i32) -> Color {
+    let p = pixel_at(image, index)
+    if image.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 { return read_rgba(p) }
+    // Single-component float images expose red only, unlike GetPixelColor.
+    color_from_normalized(unpack_pixel(p, image.format))
+}
+
+priv fn write_color(mut image: Image, index: i32, color: Color) {
+    let format = image.format
+    set_pixel_color(mut pixel_at_mut(mut image, index), color, format)
+}
+
+pub fn get_image_color(image: Image, x: i32, y: i32) -> Color {
+    if !has_pixels(image) || x < 0 || y < 0 || x >= image.width || y >= image.height { return BLANK }
+    read_color(image, y*image.width + x)
+}
+
+pub fn load_image_colors(image: Image) -> Vec<Color> {
+    if !has_pixels(image) || get_pixel_data_size(image.width, image.height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) == 0 { return [] }
+    let count = image.width*image.height
+    let colors: Vec<Color> = Vec.with_capacity(count.to_u64())
+    for i in 0..count { colors.push(read_color(image, i)) }
+    colors
+}
+
+pub fn load_image_palette(image: Image, max_palette_size: i32, mut color_count: i32) -> Vec<Color> {
+    color_count = 0
+    if !has_pixels(image) || get_pixel_data_size(max_palette_size, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) == 0 { return [] }
+    let palette = Vec.filled(max_palette_size.to_u64(), BLANK)
+    let seen: Set<i32> = Set.new()
+    for i in 0..(image.width*image.height) {
+        let c = read_color(image, i)
+        if c.a != 0 && seen.insert(color_to_int(c)) {
+            palette[color_count.to_u64()] = c
+            color_count += 1
+            if color_count == max_palette_size { break }
+        }
+    }
+    palette
+}
+
+pub fn unload_image_colors(move colors: Vec<Color>) { let _ = move colors }
+pub fn unload_image_palette(move colors: Vec<Color>) { let _ = move colors }
+
+priv fn mip_bytes(width: i32, height: i32, format: i32, levels: i32) -> i32 {
+    if levels < 1 || levels > 32 { return 0 }
+    let w = width
+    let h = height
+    let size: i64 = 0
+    for level in 0..levels {
+        if w == 1 && h == 1 && level + 1 < levels { return 0 }
+        let bytes = get_pixel_data_size(w, h, format)
+        if bytes == 0 { return 0 }
+        size += bytes.to_i64()
+        if size >= 2147483647 { return 0 }
+        w = std.num.max(1, w/2)
+        h = std.num.max(1, h/2)
+    }
+    size.to_i32()
+}
+
+pub fn image_copy(image: Image) -> Image {
+    if !is_image_valid(image) { return empty_image() }
+    image.clone()
+}
+
+priv fn image_rect(x: i32, y: i32, width: i32, height: i32) -> Rectangle {
+    Rectangle { x: x.to_f32(), y: y.to_f32(), width: width.to_f32(), height: height.to_f32() }
+}
+
+pub fn image_from_image(image: Image, rec: Rectangle) -> Image {
+    if !has_pixels(image) || rec.x < 0.0 || rec.y < 0.0 { return empty_image() }
+    let x = rec.x.to_i32_sat()
+    let y = rec.y.to_i32_sat()
+    let w = rec.width.to_i32_sat()
+    let h = rec.height.to_i32_sat()
+    if w <= 0 || h <= 0 || w > image.width - x || h > image.height - y { return empty_image() }
+    let out = allocate_image(w, h, image.format)
+    let bpp = pixel_bytes(image.format)
+    let stride = (w*bpp).to_u64()
+    for row in 0..h {
+        let start = ((row + y)*image.width + x)*bpp
+        out.data.copy_from_slice(row.to_u64()*stride, image.data, start.to_u64(), stride)
+    }
+    out
+}
+
+priv fn image_channels(format: i32) -> i32 {
+    if format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE || format == PIXELFORMAT_UNCOMPRESSED_R16 || format == PIXELFORMAT_UNCOMPRESSED_R32 { return 1 }
+    if format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA { return 2 }
+    if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8 || format == PIXELFORMAT_UNCOMPRESSED_R5G6B5 ||
+        format == PIXELFORMAT_UNCOMPRESSED_R32G32B32 || format == PIXELFORMAT_UNCOMPRESSED_R16G16B16 { return 3 }
+    4
+}
+
+pub fn image_from_channel(image: Image, selected_channel: i32) -> Image {
+    if !has_pixels(image) { return empty_image() }
+    let out = allocate_image(image.width, image.height, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE)
+    if out.data.is_empty() { return out }
+    let channels = image_channels(image.format)
+    let k: i32 = if channels == 1 || selected_channel < 0 || (channels == 3 && selected_channel > 2) { 0 }
+        else if channels == 2 && selected_channel > 0 { 3 }
+        else { std.num.min(selected_channel, 3) }
+    for i in 0..(image.width*image.height) {
+        let c = read_color(image, i)
+        let v = match k { 0 => c.r, 1 => c.g, 2 => c.b, _ => c.a }
+        out.data[i.to_u64()] = v
+    }
+    out
+}

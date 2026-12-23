@@ -1,0 +1,90 @@
+// Ported from platforms/rcore_desktop_glfw.c.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct VideoMode {
+    width: i32
+    height: i32
+    red_bits: i32
+    green_bits: i32
+    blue_bits: i32
+    refresh: i32
+}
+
+pub fn get_monitor_count() -> i32 needs { Backend } {
+    let count: i32 = 0
+    let _ = Backend.glfw_monitors(mut count)
+    count
+}
+
+pub fn get_monitor_position(monitor: i32) -> Vector2 needs { Backend } {
+    let .Some(m) = Backend.monitor(monitor) else { return vector2_zero() }
+    let x: i32 = 0
+    let y: i32 = 0
+    Backend.glfw_monitor_pos(m, mut x, mut y)
+    Vector2 { x: x.to_f32(), y: y.to_f32() }
+}
+
+pub fn get_monitor_width(monitor: i32) -> i32 needs { Backend } {
+    let .Some(m) = Backend.monitor(monitor) else { return 0 }
+    Backend.video_mode(m).width
+}
+
+pub fn get_monitor_height(monitor: i32) -> i32 needs { Backend } {
+    let .Some(m) = Backend.monitor(monitor) else { return 0 }
+    Backend.video_mode(m).height
+}
+
+pub fn get_monitor_refresh_rate(monitor: i32) -> i32 needs { Backend } {
+    let .Some(m) = Backend.monitor(monitor) else { return 0 }
+    Backend.video_mode(m).refresh
+}
+
+pub fn get_monitor_name(monitor: i32) -> str needs { Backend } {
+    let .Some(m) = Backend.monitor(monitor) else { return "" }
+    from_cstr(Backend.glfw_monitor_name(m))
+}
+
+priv fn physical_size(monitor: i32) -> Vector2 needs { Backend } {
+    let .Some(m) = Backend.monitor(monitor) else { return vector2_zero() }
+    let w: i32 = 0
+    let h: i32 = 0
+    Backend.glfw_physical_size(m, mut w, mut h)
+    Vector2 { x: w.to_f32(), y: h.to_f32() }
+}
+
+pub fn get_monitor_physical_width(monitor: i32) -> i32 needs { Backend } { physical_size(monitor).x.to_i32_sat() }
+pub fn get_monitor_physical_height(monitor: i32) -> i32 needs { Backend } { physical_size(monitor).y.to_i32_sat() }
+
+pub fn get_current_monitor() -> i32 needs { Backend } {
+    let .Some(w) = Backend.window() else { return 0 }
+    let count = get_monitor_count()
+    if is_window_fullscreen() {
+        let .Some(active) = Backend.glfw_window_monitor(w) else { return 0 }
+        for i in 0..count {
+            let .Some(m) = Backend.monitor(i) else { continue }
+            if m.raw() == active.raw() { return i }
+        }
+        return 0
+    }
+    let pos = get_window_position()
+    let x = pos.x + (get_screen_width()/2).to_f32()
+    let y = pos.y + (get_screen_height()/2).to_f32()
+    let closest: f32 = std.f32.MAX
+    let index: i32 = 0
+    for i in 0..count {
+        let .Some(m) = Backend.monitor(i) else { continue }
+        let mode = Backend.video_mode(m)
+        if mode.width <= 0 || mode.height <= 0 { continue }
+        let p = get_monitor_position(i)
+        let dx = x - std.num.clamp(x, p.x, p.x + mode.width.to_f32() - 1.0)
+        let dy = y - std.num.clamp(y, p.y, p.y + mode.height.to_f32() - 1.0)
+        let distance = dx*dx + dy*dy
+        if distance == 0.0 { return i }
+        if distance < closest {
+            index = i
+            closest = distance
+        }
+    }
+    index
+}

@@ -1,0 +1,234 @@
+// Ported from raymath.h (raylib 6.5-dev, zlib license).
+// Quaternions use Vector4 with the scalar component in w.
+namespace raylib
+
+pub fn quaternion_add(a: Vector4, b: Vector4) -> Vector4 {
+    vector4_add(a, b)
+}
+
+pub fn quaternion_add_value(q: Vector4, value: f32) -> Vector4 {
+    vector4_add_value(q, value)
+}
+
+pub fn quaternion_subtract(a: Vector4, b: Vector4) -> Vector4 {
+    vector4_subtract(a, b)
+}
+
+pub fn quaternion_subtract_value(q: Vector4, value: f32) -> Vector4 {
+    vector4_subtract_value(q, value)
+}
+
+pub fn quaternion_identity() -> Vector4 {
+    Vector4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+pub fn quaternion_length(q: Vector4) -> f32 {
+    vector4_length(q)
+}
+
+pub fn quaternion_normalize(q: Vector4) -> Vector4 {
+    let length = quaternion_length(q)
+    if length == 0.0 { return q }
+    vector4_scale(q, 1.0 / length)
+}
+
+pub fn quaternion_invert(q: Vector4) -> Vector4 {
+    let d = vector4_length_sqr(q)
+    if d == 0.0 { return q }
+    let conjugate = Vector4 { x: -q.x, y: -q.y, z: -q.z, w: q.w }
+    quaternion_scale(conjugate, 1.0 / d)
+}
+
+pub fn quaternion_multiply(a: Vector4, b: Vector4) -> Vector4 {
+    Vector4 {
+        x: a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y
+        y: a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z
+        z: a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn quaternion_scale(q: Vector4, s: f32) -> Vector4 {
+    vector4_scale(q, s)
+}
+
+/// Component-wise division, matching raymath.
+pub fn quaternion_divide(a: Vector4, b: Vector4) -> Vector4 {
+    vector4_divide(a, b)
+}
+
+pub fn quaternion_lerp(a: Vector4, b: Vector4, t: f32) -> Vector4 {
+    vector4_lerp(a, b, t)
+}
+
+/// Normalized linear interpolation along the shorter arc.
+pub fn quaternion_nlerp(a: Vector4, b: Vector4, t: f32) -> Vector4 {
+    let end = if vector4_dot_product(a, b) < 0.0 { vector4_negate(b) } else { b }
+    quaternion_normalize(quaternion_lerp(a, end, t))
+}
+
+/// Spherical interpolation. Close rotations use the normalized linear approximation.
+pub fn quaternion_slerp(a: Vector4, b: Vector4, t: f32) -> Vector4 {
+    let dot = vector4_dot_product(a, b)
+    let cosine = std.f32.abs(dot)
+    if cosine >= 1.0 { return a }
+    if cosine > 0.95 { return quaternion_nlerp(a, b, t) }
+    let end = if dot < 0.0 { vector4_negate(b) } else { b }
+    let half_angle = std.f32.acos(cosine)
+    let sine = std.f32.sqrt(1.0 - cosine * cosine)
+    let factor_a = std.f32.sin((1.0 - t) * half_angle) / sine
+    let factor_b = std.f32.sin(t * half_angle) / sine
+    quaternion_add(quaternion_scale(a, factor_a), quaternion_scale(end, factor_b))
+}
+
+pub fn quaternion_cubic_hermite_spline(
+    a: Vector4, tangent_a: Vector4, b: Vector4, tangent_b: Vector4, t: f32
+) -> Vector4 {
+    let h = hermite_weights(t)
+    let start = quaternion_add(quaternion_scale(a, h.x), quaternion_scale(tangent_a, h.y))
+    let point = quaternion_add(start, quaternion_scale(b, h.z))
+    quaternion_normalize(quaternion_add(point, quaternion_scale(tangent_b, h.w)))
+}
+
+/// Rotation taking one direction to another. The inputs may have different lengths.
+pub fn quaternion_from_vector3_to_vector3(a: Vector3, b: Vector3) -> Vector4 {
+    let dot = vector3_dot_product(a, b)
+    let cross = vector3_cross_product(a, b)
+    let lengths = std.f32.sqrt(vector3_length_sqr(cross) + dot * dot)
+    let w = lengths + dot
+    if lengths > 0.0 && w <= lengths * EPSILON {
+        // Opposite directions need a stable perpendicular axis for the half turn.
+        let axis = if std.f32.abs(a.x) > std.f32.abs(a.z) {
+            Vector4 { x: -a.y, y: a.x, z: 0.0, w: 0.0 }
+        } else {
+            Vector4 { x: 0.0, y: -a.z, z: a.y, w: 0.0 }
+        }
+        return quaternion_normalize(axis)
+    }
+    quaternion_normalize(Vector4 { x: cross.x, y: cross.y, z: cross.z, w: w })
+}
+
+/// Recover the largest component first to avoid division by a small number.
+pub fn quaternion_from_matrix(m: Matrix) -> Vector4 {
+    let w = m.m0 + m.m5 + m.m10
+    let x = m.m0 - m.m5 - m.m10
+    let y = m.m5 - m.m0 - m.m10
+    let z = m.m10 - m.m0 - m.m5
+    let largest = std.f32.max(std.f32.max(w, x), std.f32.max(y, z))
+    let value = std.f32.sqrt(largest + 1.0) * 0.5
+    let factor = 0.25 / value
+    if largest == w {
+        Vector4 {
+            x: (m.m6 - m.m9) * factor
+            y: (m.m8 - m.m2) * factor
+            z: (m.m1 - m.m4) * factor
+            w: value
+        }
+    } else if largest == x {
+        Vector4 {
+            x: value
+            y: (m.m1 + m.m4) * factor
+            z: (m.m8 + m.m2) * factor
+            w: (m.m6 - m.m9) * factor
+        }
+    } else if largest == y {
+        Vector4 {
+            x: (m.m1 + m.m4) * factor
+            y: value
+            z: (m.m6 + m.m9) * factor
+            w: (m.m8 - m.m2) * factor
+        }
+    } else {
+        Vector4 {
+            x: (m.m8 + m.m2) * factor
+            y: (m.m6 + m.m9) * factor
+            z: value
+            w: (m.m1 - m.m4) * factor
+        }
+    }
+}
+
+pub fn quaternion_to_matrix(q: Vector4) -> Matrix {
+    let xx = q.x * q.x
+    let yy = q.y * q.y
+    let zz = q.z * q.z
+    let xy = q.x * q.y
+    let xz = q.x * q.z
+    let yz = q.y * q.z
+    let wx = q.w * q.x
+    let wy = q.w * q.y
+    let wz = q.w * q.z
+    let m = matrix_identity()
+    m.m0 = 1.0 - 2.0 * (yy + zz)
+    m.m1 = 2.0 * (xy + wz)
+    m.m2 = 2.0 * (xz - wy)
+    m.m4 = 2.0 * (xy - wz)
+    m.m5 = 1.0 - 2.0 * (xx + zz)
+    m.m6 = 2.0 * (yz + wx)
+    m.m8 = 2.0 * (xz + wy)
+    m.m9 = 2.0 * (yz - wx)
+    m.m10 = 1.0 - 2.0 * (xx + yy)
+    m
+}
+
+pub fn quaternion_from_axis_angle(axis: Vector3, angle: f32) -> Vector4 {
+    let length = vector3_length(axis)
+    if length == 0.0 { return quaternion_identity() }
+    let (s, c) = std.f32.sin_cos(angle * 0.5)
+    let a = vector3_scale(vector3_scale(axis, 1.0 / length), s)
+    quaternion_normalize(Vector4 { x: a.x, y: a.y, z: a.z, w: c })
+}
+
+/// Recover the axis and angle in radians. Identity rotations choose the positive x-axis.
+pub fn quaternion_to_axis_angle(q: Vector4, mut axis: Vector3, mut angle: f32) {
+    let v = if std.f32.abs(q.w) > 1.0 { quaternion_normalize(q) } else { q }
+    let den = std.f32.sqrt(1.0 - v.w * v.w)
+    angle = 2.0 * std.f32.acos(v.w)
+    axis = if den > EPSILON {
+        Vector3 { x: v.x / den, y: v.y / den, z: v.z / den }
+    } else {
+        Vector3 { x: 1.0, y: 0.0, z: 0.0 }
+    }
+}
+
+/// Euler angles in radians, with ZYX rotation order.
+pub fn quaternion_from_euler(pitch: f32, yaw: f32, roll: f32) -> Vector4 {
+    let (sx, cx) = std.f32.sin_cos(pitch * 0.5)
+    let (sy, cy) = std.f32.sin_cos(yaw * 0.5)
+    let (sz, cz) = std.f32.sin_cos(roll * 0.5)
+    Vector4 {
+        x: sx * cy * cz - cx * sy * sz
+        y: cx * sy * cz + sx * cy * sz
+        z: cx * cy * sz - sx * sy * cz
+        w: cx * cy * cz + sx * sy * sz
+    }
+}
+
+pub fn quaternion_to_euler(q: Vector4) -> Vector3 {
+    let sine_y = clamp(2.0 * (q.w * q.y - q.z * q.x), -1.0, 1.0)
+    let y = std.f32.asin(sine_y)
+    if std.f32.abs(sine_y) >= 0.9999995 {
+        // At gimbal lock keep the whole turn in the first component.
+        let sign: f32 = if q.w < 0.0 { -1.0 } else { 1.0 }
+        return Vector3 { x: 2.0 * std.f32.atan2(sign * q.x, sign * q.w), y: y, z: 0.0 }
+    }
+    let x0 = 2.0 * (q.w * q.x + q.y * q.z)
+    let x1 = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
+    let z0 = 2.0 * (q.w * q.z + q.x * q.y)
+    let z1 = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+    Vector3 { x: std.f32.atan2(x0, x1), y: y, z: std.f32.atan2(z0, z1) }
+}
+
+pub fn quaternion_transform(q: Vector4, m: Matrix) -> Vector4 {
+    Vector4 {
+        x: m.m0 * q.x + m.m4 * q.y + m.m8 * q.z + m.m12 * q.w
+        y: m.m1 * q.x + m.m5 * q.y + m.m9 * q.z + m.m13 * q.w
+        z: m.m2 * q.x + m.m6 * q.y + m.m10 * q.z + m.m14 * q.w
+        w: m.m3 * q.x + m.m7 * q.y + m.m11 * q.z + m.m15 * q.w
+    }
+}
+
+/// Both q and -q represent the same rotation.
+pub fn quaternion_equals(a: Vector4, b: Vector4) -> bool {
+    vector4_equals(a, b) || vector4_equals(a, vector4_negate(b))
+}

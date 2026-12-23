@@ -1,0 +1,386 @@
+// CPU rasterization adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+// Coordinates and storage must have been checked before calling this hot path.
+priv fn paint_pixel(mut dst: Image, x: i32, y: i32, color: Color) {
+    if color.a == 0 { return }
+    let i = y*dst.width + x
+    let c = if color.a == 255 { color } else {
+        color_alpha_blend(get_pixel_color(pixel_at(dst, i), dst.format), color, WHITE)
+    }
+    write_color(mut dst, i, c)
+}
+
+pub fn image_draw_pixel(mut dst: Image, x: i32, y: i32, color: Color) {
+    if x < 0 || y < 0 || x >= dst.width || y >= dst.height || !has_pixels(dst) { return }
+    paint_pixel(mut dst, x, y, color)
+}
+
+pub fn image_draw_pixel_v(mut dst: Image, position: Vector2, color: Color) {
+    image_draw_pixel(mut dst, position.x.to_i32_sat(), position.y.to_i32_sat(), color)
+}
+
+pub fn image_clear_background(mut dst: Image, color: Color) {
+    if !has_pixels(dst) { return }
+    paint_pixel(mut dst, 0, 0, color)
+    repeat_first_pixel(mut dst)
+}
+
+// Clip both axes before iterating. An extreme endpoint or stroke width should
+// neither overflow a coordinate nor force work outside the destination.
+priv fn raster_line(mut dst: Image, x1: i32, y1: i32, x2: i32, y2: i32, thick: i32, color: Color) {
+    if !has_pixels(dst) || thick <= 0 { return }
+    let dx = x2.to_i64() - x1.to_i64()
+    let dy = y2.to_i64() - y1.to_i64()
+    let steep = dy.abs() >= dx.abs()
+    let major = if steep { dy } else { dx }
+    let minor = if steep { dx } else { dy }
+    let start = if steep { y1.to_i64() } else { x1.to_i64() }
+    let base = if steep { x1.to_i64() } else { y1.to_i64() }
+    let bound = if steep { dst.height.to_i64() } else { dst.width.to_i64() }
+    let limit = if steep { dst.width.to_i64() } else { dst.height.to_i64() }
+    let sign: i64 = if major < 0 { -1 } else { 1 }
+    let first = std.num.max(if major < 0 { start - bound + 1 } else { -start }, 0)
+    let last = std.num.min(major.abs(), if major < 0 { start } else { bound - 1 - start })
+    let step = if major == 0 { 0 } else { (minor*65536)/major.abs() }
+    for i in first..=last {
+        let t = (start + i*sign).to_i32()
+        let lo = base + ((32768 + i*step) >> 16) - (thick.to_i64() - 1)/2
+        for j in std.num.max(lo, 0)..std.num.min(lo + thick.to_i64(), limit) {
+            if steep { paint_pixel(mut dst, j.to_i32(), t, color) }
+            else { paint_pixel(mut dst, t, j.to_i32(), color) }
+        }
+    }
+}
+
+pub fn image_draw_line(mut dst: Image, x1: i32, y1: i32, x2: i32, y2: i32, color: Color) {
+    raster_line(mut dst, x1, y1, x2, y2, 1, color)
+}
+
+pub fn image_draw_line_v(mut dst: Image, start: Vector2, end: Vector2, color: Color) {
+    image_draw_line(mut dst, (start.x + 0.5).to_i32_sat(), (start.y + 0.5).to_i32_sat(),
+        (end.x + 0.5).to_i32_sat(), (end.y + 0.5).to_i32_sat(), color)
+}
+
+pub fn image_draw_line_ex(mut dst: Image, start: Vector2, end: Vector2, thick: i32, color: Color) {
+    if thick <= 0 { return }
+    let x1 = (start.x + 0.5).to_i32_sat()
+    let y1 = (start.y + 0.5).to_i32_sat()
+    let x2 = (end.x + 0.5).to_i32_sat()
+    let y2 = (end.y + 0.5).to_i32_sat()
+    if x1 == x2 && y1 == y2 { return }
+    raster_line(mut dst, x1, y1, x2, y2, thick, color)
+}
+
+pub fn image_draw_line_strip(mut dst: Image, points: [Vector2], color: Color) {
+    for i in 1..points.len() { image_draw_line_v(mut dst, points[i - 1], points[i], color) }
+}
+
+@derive(Copy)
+priv struct RasterEdge {
+    dx: f64
+    dy: f64
+    start: f64
+}
+
+priv fn raster_edge(a: Vector2, b: Vector2, left: i32, top: i32, sign: i64) -> RasterEdge {
+    let dx = (b.y - a.y).to_i32_sat().to_i64()*sign
+    let dy = (a.x - b.x).to_i32_sat().to_i64()*sign
+    // Keep raylib's integer rounding. Wide accumulators also cover triangles
+    // whose vertices lie far outside the viewport.
+    let start = ((left.to_f32() - a.x)*dx.to_f32() + dy.to_f32()*(top.to_f32() - a.y)).trunc()
+    RasterEdge { dx: dx.to_f64(), dy: dy.to_f64(), start: start.to_f64() }
+}
+
+priv fn triangle_channel(a: u8, b: u8, c: u8, u: u32, v: u32, w: u32) -> u8 {
+    ((a.to_u32()*u + b.to_u32()*v + c.to_u32()*w)/255).to_u8()
+}
+
+priv fn raster_triangle(mut dst: Image, p: Vector2, q: Vector2, r: Vector2, a: Color, b: Color, c: Color, gradient: bool) {
+    if !has_pixels(dst) { return }
+    let left = std.num.max(std.f32.min(p.x, std.f32.min(q.x, r.x)).to_i32_sat(), 0)
+    let top = std.num.max(std.f32.min(p.y, std.f32.min(q.y, r.y)).to_i32_sat(), 0)
+    let right = std.num.min(std.f32.max(p.x, std.f32.max(q.x, r.x)).to_i32_sat(), dst.width - 1)
+    let bottom = std.num.min(std.f32.max(p.y, std.f32.max(q.y, r.y)).to_i32_sat(), dst.height - 1)
+    if left > right || top > bottom { return }
+    let area = (q.x - p.x)*(r.y - p.y) - (r.x - p.x)*(q.y - p.y)
+    let sign: i64 = if area > 0.0 { -1 } else { 1 }
+    let e1 = raster_edge(q, r, left, top, sign)
+    let e2 = raster_edge(r, p, left, top, sign)
+    let e3 = raster_edge(p, q, left, top, sign)
+    let sum = e1.start + e2.start + e3.start
+    if !sum.is_finite() || (gradient && sum == 0.0) { return }
+    let scale = if gradient { 255.0/sum.to_f32() } else { 0.0 }
+    for y in top..=bottom {
+        let w1 = e1.start
+        let w2 = e2.start
+        let w3 = e3.start
+        for x in left..=right {
+            if w1 >= 0.0 && w2 >= 0.0 && w3 >= 0.0 {
+                let tint = a
+                if gradient {
+                    let u = (w1.to_f32()*scale).to_u8().to_u32()
+                    let v = (w2.to_f32()*scale).to_u8().to_u32()
+                    let w = (w3.to_f32()*scale).to_u8().to_u32()
+                    tint = Color {
+                        r: triangle_channel(a.r, b.r, c.r, u, v, w)
+                        g: triangle_channel(a.g, b.g, c.g, u, v, w)
+                        b: triangle_channel(a.b, b.b, c.b, u, v, w)
+                        a: triangle_channel(a.a, b.a, c.a, u, v, w)
+                    }
+                }
+                paint_pixel(mut dst, x, y, tint)
+            }
+            w1 += e1.dx
+            w2 += e2.dx
+            w3 += e3.dx
+        }
+        e1.start += e1.dy
+        e2.start += e2.dy
+        e3.start += e3.dy
+    }
+}
+
+pub fn image_draw_triangle(mut dst: Image, v1: Vector2, v2: Vector2, v3: Vector2, color: Color) {
+    raster_triangle(mut dst, v1, v2, v3, color, color, color, false)
+}
+
+pub fn image_draw_triangle_gradient(mut dst: Image, v1: Vector2, v2: Vector2, v3: Vector2, c1: Color, c2: Color, c3: Color) {
+    raster_triangle(mut dst, v1, v2, v3, c1, c2, c3, true)
+}
+
+pub fn image_draw_triangle_lines(mut dst: Image, v1: Vector2, v2: Vector2, v3: Vector2, color: Color) {
+    image_draw_line(mut dst, v1.x.to_i32_sat(), v1.y.to_i32_sat(), v2.x.to_i32_sat(), v2.y.to_i32_sat(), color)
+    image_draw_line(mut dst, v2.x.to_i32_sat(), v2.y.to_i32_sat(), v3.x.to_i32_sat(), v3.y.to_i32_sat(), color)
+    image_draw_line(mut dst, v3.x.to_i32_sat(), v3.y.to_i32_sat(), v1.x.to_i32_sat(), v1.y.to_i32_sat(), color)
+}
+
+pub fn image_draw_triangle_fan(mut dst: Image, points: [Vector2], color: Color) {
+    for i in 2..points.len() { image_draw_triangle(mut dst, points[0], points[i - 1], points[i], color) }
+}
+
+pub fn image_draw_triangle_strip(mut dst: Image, points: [Vector2], color: Color) {
+    for i in 2..points.len() {
+        let j = i%2
+        image_draw_triangle(mut dst, points[i], points[i - 2 + j], points[i - 1 - j], color)
+    }
+}
+
+pub fn image_draw_rectangle(mut dst: Image, x: i32, y: i32, width: i32, height: i32, color: Color) {
+    image_draw_rectangle_rec(mut dst, image_rect(x, y, width, height), color)
+}
+
+pub fn image_draw_rectangle_v(mut dst: Image, position: Vector2, size: Vector2, color: Color) {
+    image_draw_rectangle(mut dst, position.x.to_i32_sat(), position.y.to_i32_sat(), size.x.to_i32_sat(), size.y.to_i32_sat(), color)
+}
+
+priv fn clip_image_rect(image: Image, rec: Rectangle) -> Rectangle {
+    let x = std.f32.max(rec.x, 0.0)
+    let y = std.f32.max(rec.y, 0.0)
+    let w = std.f32.min(rec.width + std.f32.min(0.0, rec.x), image.width.to_f32() - x)
+    let h = std.f32.min(rec.height + std.f32.min(0.0, rec.y), image.height.to_f32() - y)
+    Rectangle { x, y, width: w, height: h }
+}
+
+pub fn image_draw_rectangle_rec(mut dst: Image, rec: Rectangle, color: Color) {
+    if !has_pixels(dst) { return }
+    let clipped = clip_image_rect(dst, rec)
+    let left = clipped.x.to_i32_sat()
+    let top = clipped.y.to_i32_sat()
+    let w = std.num.min(clipped.width.to_i32_sat(), dst.width - left)
+    let h = std.num.min(clipped.height.to_i32_sat(), dst.height - top)
+    if w <= 0 || h <= 0 { return }
+    // raylib fills by replicating the first blended pixel throughout the rectangle.
+    paint_pixel(mut dst, left, top, color)
+    let bytes = pixel_bytes(dst.format)
+    let first = ((top*dst.width + left)*bytes).to_u64()
+    let n: i32 = 1
+    while n < w {
+        let chunk = std.num.min(n, w - n)
+        dst.data.copy_within(first + (n*bytes).to_u64(), first, (chunk*bytes).to_u64())
+        n += chunk
+    }
+    for y in 1..h {
+        dst.data.copy_within(first + (y*dst.width*bytes).to_u64(), first, (w*bytes).to_u64())
+    }
+}
+
+pub fn image_draw_rectangle_lines(mut dst: Image, x: i32, y: i32, width: i32, height: i32, color: Color) {
+    image_draw_rectangle_lines_ex(mut dst, image_rect(x, y, width, height), 1, color)
+}
+
+pub fn image_draw_rectangle_lines_ex(mut dst: Image, rec: Rectangle, thick: i32, color: Color) {
+    if thick <= 0 { return }
+    let t = thick.to_f32()
+    let x = rec.x.to_i32_sat()
+    let y = (rec.y + t).to_i32_sat()
+    let w = rec.width.to_i32_sat()
+    let h = (rec.height - 2.0*t).to_i32_sat()
+    image_draw_rectangle(mut dst, x, rec.y.to_i32_sat(), w, thick, color)
+    image_draw_rectangle(mut dst, x, y, thick, h, color)
+    image_draw_rectangle(mut dst, (rec.x + rec.width - t).to_i32_sat(), y, thick, h, color)
+    image_draw_rectangle(mut dst, x, (rec.y + rec.height - t).to_i32_sat(), w, thick, color)
+}
+
+@derive(Copy)
+priv struct RasterBounds {
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+}
+
+priv fn raster_bounds(dst: Image, left: f32, top: f32, right: f32, bottom: f32) -> RasterBounds {
+    RasterBounds {
+        left: std.num.max(left.floor().to_i32_sat(), 0)
+        top: std.num.max(top.floor().to_i32_sat(), 0)
+        right: std.num.min(right.ceil().to_i32_sat(), dst.width)
+        bottom: std.num.min(bottom.ceil().to_i32_sat(), dst.height)
+    }
+}
+
+priv fn rotated_bounds(dst: Image, rect: Rectangle, origin: Vector2, c: f32, s: f32) -> RasterBounds {
+    let left = std.f32.MAX
+    let top = std.f32.MAX
+    let right = std.f32.MIN
+    let bottom = std.f32.MIN
+    for x in [-origin.x, rect.width - origin.x] {
+        for y in [-origin.y, rect.height - origin.y] {
+            let tx = x*c - y*s + (rect.x + origin.x)
+            let ty = x*s + y*c + (rect.y + origin.y)
+            left = std.f32.min(left, tx)
+            top = std.f32.min(top, ty)
+            right = std.f32.max(right, tx)
+            bottom = std.f32.max(bottom, ty)
+        }
+    }
+    raster_bounds(dst, left, top, right, bottom)
+}
+
+pub fn image_draw_rectangle_pro(mut dst: Image, rec: Rectangle, origin: Vector2, rotation: f32, color: Color) {
+    if !has_pixels(dst) || rec.width <= 0.0 || rec.height <= 0.0 { return }
+    let c = std.f32.cos(rotation*DEG2RAD)
+    let s = std.f32.sin(rotation*DEG2RAD)
+    let box = rotated_bounds(dst, rec, origin, c, s)
+    for y in box.top..box.bottom {
+        let dy = y.to_f32() + 0.5 - (rec.y + origin.y)
+        for x in box.left..box.right {
+            let dx = x.to_f32() + 0.5 - (rec.x + origin.x)
+            let u = dx*c + dy*s
+            let v = -dx*s + dy*c
+            if u >= -origin.x && u < rec.width - origin.x && v >= -origin.y && v < rec.height - origin.y {
+                paint_pixel(mut dst, x, y, color)
+            }
+        }
+    }
+}
+
+priv fn bilinear_channel(a: u8, b: u8, c: u8, d: u8, weights: Vector4) -> u8 {
+    (a.to_f32()*weights.x + b.to_f32()*weights.y + c.to_f32()*weights.z + d.to_f32()*weights.w).to_u8()
+}
+
+pub fn image_draw_rectangle_gradient_ex(mut dst: Image, rec: Rectangle, a: Color, b: Color, c: Color, d: Color) {
+    if !has_pixels(dst) || rec.width <= 0.0 || rec.height <= 0.0 { return }
+    let box = raster_bounds(dst, rec.x, rec.y, rec.x + rec.width, rec.y + rec.height)
+    for y in box.top..box.bottom {
+        let ty = std.f32.clamp((y.to_f32() - rec.y)/rec.height, 0.0, 1.0)
+        for x in box.left..box.right {
+            let tx = std.f32.clamp((x.to_f32() - rec.x)/rec.width, 0.0, 1.0)
+            let weights = Vector4 { x: (1.0 - tx)*(1.0 - ty), y: (1.0 - tx)*ty, z: tx*ty, w: tx*(1.0 - ty) }
+            paint_pixel(mut dst, x, y, Color {
+                r: bilinear_channel(a.r, b.r, c.r, d.r, weights)
+                g: bilinear_channel(a.g, b.g, c.g, d.g, weights)
+                b: bilinear_channel(a.b, b.b, c.b, d.b, weights)
+                a: bilinear_channel(a.a, b.a, c.a, d.a, weights)
+            })
+        }
+    }
+}
+
+priv fn circle_span(mut dst: Image, cx: i64, cy: i64, x: i64, color: Color, fill: bool) {
+    if cy < 0 || cy >= dst.height.to_i64() { return }
+    let left = cx - x
+    let right = cx + x
+    if right < 0 || left >= dst.width.to_i64() { return }
+    if fill {
+        let start = std.num.max(0, left)
+        let end = std.num.min(dst.width.to_i64(), right + 1)
+        image_draw_rectangle(mut dst, start.to_i32(), cy.to_i32(), (end - start).to_i32(), 1, color)
+    } else {
+        if right < dst.width.to_i64() { paint_pixel(mut dst, right.to_i32(), cy.to_i32(), color) }
+        if left >= 0 { paint_pixel(mut dst, left.to_i32(), cy.to_i32(), color) }
+    }
+}
+
+priv fn raster_circle(mut dst: Image, center_x: i32, center_y: i32, radius: i32, color: Color, fill: bool) {
+    if radius < 0 || !has_pixels(dst) { return }
+    let cx = center_x.to_i64()
+    let cy = center_y.to_i64()
+    let r = radius.to_i64()
+    if cx + r < 0 || cy + r < 0 || cx - r >= dst.width.to_i64() || cy - r >= dst.height.to_i64() { return }
+    // When the midpoint recurrence would overflow a 32-bit decision variable,
+    // evaluate just the visible rows rather than stepping billions of times.
+    if r > std.i32.MAX.to_i64()/8 {
+        for row in 0..dst.height.to_i64() {
+            let dy = row - cy
+            if dy.abs() > r { continue }
+            let half = (r*r - dy*dy).to_u64().isqrt().to_i64()
+            circle_span(mut dst, cx, row, half, color, fill)
+        }
+        return
+    }
+    let x: i64 = 0
+    let y = r
+    let decision = 3 - 2*r
+    while y >= x {
+        circle_span(mut dst, cx, cy + y, x, color, fill)
+        circle_span(mut dst, cx, cy - y, x, color, fill)
+        circle_span(mut dst, cx, cy + x, y, color, fill)
+        circle_span(mut dst, cx, cy - x, y, color, fill)
+        x += 1
+        if decision > 0 {
+            y -= 1
+            decision += 4*(x - y) + 10
+        } else { decision += 4*x + 6 }
+    }
+}
+
+pub fn image_draw_circle(mut dst: Image, center_x: i32, center_y: i32, radius: i32, color: Color) {
+    raster_circle(mut dst, center_x, center_y, radius, color, true)
+}
+
+pub fn image_draw_circle_v(mut dst: Image, center: Vector2, radius: i32, color: Color) {
+    image_draw_circle(mut dst, center.x.to_i32_sat(), center.y.to_i32_sat(), radius, color)
+}
+
+pub fn image_draw_circle_lines(mut dst: Image, center_x: i32, center_y: i32, radius: i32, color: Color) {
+    raster_circle(mut dst, center_x, center_y, radius, color, false)
+}
+
+pub fn image_draw_circle_lines_v(mut dst: Image, center: Vector2, radius: i32, color: Color) {
+    image_draw_circle_lines(mut dst, center.x.to_i32_sat(), center.y.to_i32_sat(), radius, color)
+}
+
+priv fn radial_channel(a: u8, b: u8, t: f32) -> u8 {
+    (a.to_f32() + (b.to_f32() - a.to_f32())*t).to_u8()
+}
+
+pub fn image_draw_circle_gradient(mut dst: Image, center: Vector2, radius: f32, inner: Color, outer: Color) {
+    if !has_pixels(dst) || radius <= 0.0 { return }
+    let box = raster_bounds(dst, center.x - radius, center.y - radius, center.x + radius, center.y + radius)
+    for y in box.top..box.bottom {
+        let dy = y.to_f32() + 0.5 - center.y
+        for x in box.left..box.right {
+            let dx = x.to_f32() + 0.5 - center.x
+            let d2 = dx*dx + dy*dy
+            if d2 > radius*radius { continue }
+            let t = d2.sqrt()/radius
+            paint_pixel(mut dst, x, y, Color {
+                r: radial_channel(inner.r, outer.r, t)
+                g: radial_channel(inner.g, outer.g, t)
+                b: radial_channel(inner.b, outer.b, t)
+                a: radial_channel(inner.a, outer.a, t)
+            })
+        }
+    }
+}

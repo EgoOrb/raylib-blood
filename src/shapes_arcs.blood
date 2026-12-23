@@ -1,0 +1,323 @@
+// Adapted from raylib's rshapes.c. See LICENSE for the original notice.
+namespace raylib
+
+priv fn shape_polar(center: Vector2, radius: f32, radians: f32) -> Vector2 {
+    let sc = radians.sin_cos()
+    shape_point(center.x + sc.1*radius, center.y + sc.0*radius)
+}
+
+priv fn shape_arc_point(center: Vector2, radius: f32, angle: f32) -> Vector2 {
+    shape_polar(center, radius, angle*DEG2RAD)
+}
+
+// The atlas orientation of curved shapes differs from that of rectangles.
+priv fn shape_top_left(uv: ShapeUV, p: Vector2) needs { Backend } {
+    rl_tex_coord2f(uv.left, uv.top)
+    shape_vertex(p)
+}
+
+priv fn shape_top_right(uv: ShapeUV, p: Vector2) needs { Backend } {
+    rl_tex_coord2f(uv.right, uv.top)
+    shape_vertex(p)
+}
+
+priv fn shape_bottom_right(uv: ShapeUV, p: Vector2) needs { Backend } {
+    rl_tex_coord2f(uv.right, uv.bottom)
+    shape_vertex(p)
+}
+
+priv fn shape_bottom_left(uv: ShapeUV, p: Vector2) needs { Backend } {
+    rl_tex_coord2f(uv.left, uv.bottom)
+    shape_vertex(p)
+}
+
+priv fn shape_arc_quad(uv: ShapeUV, a: Vector2, b: Vector2, c: Vector2, d: Vector2) needs { Backend } {
+    shape_bottom_left(uv, a)
+    shape_top_left(uv, b)
+    shape_top_right(uv, c)
+    shape_bottom_right(uv, d)
+}
+
+pub fn draw_poly(center: Vector2, sides: i32, radius: f32, rotation: f32, color: Color) needs { Backend } {
+    let n = std.num.max(sides, 3)
+    let step = 360.0/n.to_f32()*DEG2RAD
+    let angle = rotation*DEG2RAD
+    let uv = shape_begin()
+    shape_color(color)
+    let p = shape_polar(center, radius, angle)
+    for i in 0..n.to_u64() {
+        angle += step
+        let q = shape_polar(center, radius, angle)
+        shape_top_left(uv, center)
+        shape_bottom_left(uv, p)
+        shape_top_right(uv, q)
+        shape_bottom_right(uv, p)
+        p = q
+    }
+    shape_end()
+}
+
+pub fn draw_poly_lines(center: Vector2, sides: i32, radius: f32, rotation: f32, color: Color) needs { Backend } {
+    let n = std.num.max(sides, 3)
+    let step = 360.0/n.to_f32()*DEG2RAD
+    let angle = rotation*DEG2RAD
+    rl_begin(RL_LINES)
+    shape_color(color)
+    let p = shape_polar(center, radius, angle)
+    for i in 0..n.to_u64() {
+        angle += step
+        shape_vertex(p)
+        p = shape_polar(center, radius, angle)
+        shape_vertex(p)
+    }
+    rl_end()
+}
+
+pub fn draw_poly_lines_ex(center: Vector2, sides: i32, radius: f32, rotation: f32,
+                          thick: f32, color: Color) needs { Backend } {
+    let n = std.num.max(sides, 3)
+    let step = 360.0/n.to_f32()*DEG2RAD
+    let angle = rotation*DEG2RAD
+    let apothem = radius*(DEG2RAD*180.0/n.to_f32()).cos()
+    if apothem == 0.0 { return }
+    let delta = thick*(radius/apothem)
+    let outer = if thick < 0.0 { radius - delta } else { radius }
+    let inner = if thick < 0.0 { radius } else { (radius - delta).max(0.0) }
+    let uv = shape_begin()
+    shape_color(color)
+    for i in 0..n.to_u64() {
+        shape_bottom_left(uv, shape_polar(center, outer, angle))
+        shape_top_left(uv, shape_polar(center, inner, angle))
+        angle += step
+        shape_bottom_right(uv, shape_polar(center, inner, angle))
+        shape_top_right(uv, shape_polar(center, outer, angle))
+    }
+    shape_end()
+}
+
+@derive(Copy)
+priv struct ShapeArc {
+    start: f32
+    end: f32
+    step: f32
+    count: u64
+    full: bool
+}
+
+// Approximate a circle with an inscribed polygon whose edges stay within
+// half a pixel of the arc. At very small radii the angular estimate is undefined.
+priv fn shape_auto_segments(radius: f32, span: f32, fallback: i32) -> i32 {
+    let c = 1.0 - 0.5/radius
+    let theta = (2.0*(c*c) - 1.0).acos()
+    if !theta.is_finite() || theta <= 0.0 { return fallback }
+    let count = (span*(2.0*PI/theta)/360.0).ceil().to_i32_sat()
+    if count > 0 { count } else { fallback }
+}
+
+priv fn shape_arc(radius: f32, from: f32, to: f32, segments: i32) -> ShapeArc {
+    let start = from.min(to)
+    let full = (to - from).abs() >= 360.0
+    let end = if full { start + 360.0 } else { from.max(to) }
+    let span = end - start
+    let minimum = std.num.max((span/90.0).ceil().to_i32_sat(), 1)
+    let n = if segments < minimum { shape_auto_segments(radius, span, minimum) } else { segments }
+    ShapeArc { start, end, step: span/n.to_f32(), count: n.to_u64(), full }
+}
+
+priv fn shape_sector(uv: ShapeUV, center: Vector2, radius: f32, arc: ShapeArc) needs { Backend } {
+    // Pack two adjacent triangles into each quad. An odd tail repeats the center.
+    let angle = arc.start
+    for i in 0..(arc.count/2) {
+        shape_top_left(uv, center)
+        shape_top_right(uv, shape_arc_point(center, radius, angle + arc.step*2.0))
+        shape_bottom_right(uv, shape_arc_point(center, radius, angle + arc.step))
+        shape_bottom_left(uv, shape_arc_point(center, radius, angle))
+        angle += arc.step*2.0
+    }
+    if arc.count%2 == 1 {
+        shape_top_left(uv, center)
+        shape_bottom_right(uv, shape_arc_point(center, radius, angle + arc.step))
+        shape_bottom_left(uv, shape_arc_point(center, radius, angle))
+        shape_top_right(uv, center)
+    }
+}
+
+pub fn draw_circle(x: i32, y: i32, radius: f32, color: Color) needs { Backend } {
+    draw_circle_v(shape_ivec(x, y), radius, color)
+}
+
+pub fn draw_circle_v(center: Vector2, radius: f32, color: Color) needs { Backend } {
+    draw_circle_sector(center, radius, 0.0, 360.0, 36, color)
+}
+
+pub fn draw_circle_sector(center: Vector2, radius: f32, start_angle: f32, end_angle: f32,
+                          segments: i32, color: Color) needs { Backend } {
+    if radius <= 0.0 || start_angle == end_angle { return }
+    let arc = shape_arc(radius, start_angle, end_angle, segments)
+    let uv = shape_begin()
+    shape_color(color)
+    shape_sector(uv, center, radius, arc)
+    shape_end()
+}
+
+pub fn draw_circle_sector_lines(center: Vector2, radius: f32, start_angle: f32, end_angle: f32,
+                                segments: i32, color: Color) needs { Backend } {
+    if radius <= 0.0 || start_angle == end_angle { return }
+    let arc = shape_arc(radius, start_angle, end_angle, segments)
+    let angle = arc.start
+    rl_begin(RL_LINES)
+    shape_color(color)
+    if !arc.full {
+        shape_vertex(center)
+        shape_vertex(shape_arc_point(center, radius, angle))
+    }
+    for i in 0..arc.count {
+        shape_vertex(shape_arc_point(center, radius, angle))
+        angle += arc.step
+        shape_vertex(shape_arc_point(center, radius, angle))
+    }
+    if !arc.full {
+        shape_vertex(center)
+        shape_vertex(shape_arc_point(center, radius, angle))
+    }
+    rl_end()
+}
+
+pub fn draw_circle_lines(x: i32, y: i32, radius: f32, color: Color) needs { Backend } {
+    draw_circle_lines_v(shape_ivec(x, y), radius, color)
+}
+
+pub fn draw_circle_lines_v(center: Vector2, radius: f32, color: Color) needs { Backend } {
+    rl_begin(RL_LINES)
+    shape_color(color)
+    for i in 0..36 {
+        shape_vertex(shape_arc_point(center, radius, i.to_f32()*10.0))
+        shape_vertex(shape_arc_point(center, radius, (i + 1).to_f32()*10.0))
+    }
+    rl_end()
+}
+
+pub fn draw_circle_lines_ex(center: Vector2, radius: f32, thick: f32, color: Color) needs { Backend } {
+    draw_ring(center, radius - thick, radius, 0.0, 360.0, 36, color)
+}
+
+priv fn shape_ellipse_point(center: Vector2, rx: f32, ry: f32, angle: f32) -> Vector2 {
+    let sc = (DEG2RAD*angle).sin_cos()
+    shape_point(center.x + sc.1*rx, center.y + sc.0*ry)
+}
+
+priv fn shape_ellipse(center: Vector2, rx: f32, ry: f32, inner: Color, outer: Color) needs { Backend } {
+    rl_begin(RL_TRIANGLES)
+    for i in 0..36 {
+        let angle = i.to_f32()*10.0
+        shape_color(inner)
+        shape_vertex(center)
+        shape_color(outer)
+        shape_vertex(shape_ellipse_point(center, rx, ry, angle + 10.0))
+        shape_vertex(shape_ellipse_point(center, rx, ry, angle))
+    }
+    rl_end()
+}
+
+pub fn draw_circle_gradient(center: Vector2, radius: f32, inner: Color, outer: Color) needs { Backend } {
+    shape_ellipse(center, radius, radius, inner, outer)
+}
+
+pub fn draw_ellipse(x: i32, y: i32, radius_h: f32, radius_v: f32, color: Color) needs { Backend } {
+    draw_ellipse_v(shape_ivec(x, y), radius_h, radius_v, color)
+}
+
+pub fn draw_ellipse_v(center: Vector2, radius_h: f32, radius_v: f32, color: Color) needs { Backend } {
+    shape_ellipse(center, radius_h, radius_v, color, color)
+}
+
+pub fn draw_ellipse_lines(x: i32, y: i32, radius_h: f32, radius_v: f32, color: Color) needs { Backend } {
+    draw_ellipse_lines_v(shape_ivec(x, y), radius_h, radius_v, color)
+}
+
+pub fn draw_ellipse_lines_v(center: Vector2, radius_h: f32, radius_v: f32, color: Color) needs { Backend } {
+    rl_begin(RL_LINES)
+    shape_color(color)
+    for i in 0..36 {
+        let angle = i.to_f32()*10.0
+        shape_vertex(shape_ellipse_point(center, radius_h, radius_v, angle + 10.0))
+        shape_vertex(shape_ellipse_point(center, radius_h, radius_v, angle))
+    }
+    rl_end()
+}
+
+pub fn draw_ellipse_lines_ex(center: Vector2, radius_h: f32, radius_v: f32,
+                             thick: f32, color: Color) needs { Backend } {
+    if thick >= 0.0 && (thick >= radius_h || thick >= radius_v) {
+        draw_ellipse_v(center, radius_h, radius_v, color)
+        return
+    }
+    let ix = radius_h - thick.max(0.0)
+    let iy = radius_v - thick.max(0.0)
+    let ox = radius_h - thick.min(0.0)
+    let oy = radius_v - thick.min(0.0)
+    let uv = shape_begin()
+    shape_color(color)
+    for i in 0..36 {
+        let angle = i.to_f32()*10.0
+        shape_quad(uv, shape_ellipse_point(center, ix, iy, angle), shape_ellipse_point(center, ix, iy, angle + 10.0),
+            shape_ellipse_point(center, ox, oy, angle + 10.0), shape_ellipse_point(center, ox, oy, angle))
+    }
+    shape_end()
+}
+
+priv fn shape_band(uv: ShapeUV, center: Vector2, inner: f32, outer: f32, angle: f32, step: f32) needs { Backend } {
+    shape_arc_quad(uv, shape_arc_point(center, outer, angle), shape_arc_point(center, inner, angle),
+        shape_arc_point(center, inner, angle + step), shape_arc_point(center, outer, angle + step))
+}
+
+pub fn draw_ring(center: Vector2, inner_radius: f32, outer_radius: f32, start_angle: f32, end_angle: f32,
+                 segments: i32, color: Color) needs { Backend } {
+    let outer = inner_radius.max(outer_radius)
+    let inner = inner_radius.min(outer_radius)
+    if outer <= 0.0 || start_angle == end_angle { return }
+    if inner <= 0.0 {
+        draw_circle_sector(center, outer, start_angle, end_angle, segments, color)
+        return
+    }
+    let arc = shape_arc(outer, start_angle, end_angle, segments)
+    let angle = arc.start
+    let uv = shape_begin()
+    shape_color(color)
+    for i in 0..arc.count {
+        shape_band(uv, center, inner, outer, angle, arc.step)
+        angle += arc.step
+    }
+    shape_end()
+}
+
+pub fn draw_ring_lines(center: Vector2, inner_radius: f32, outer_radius: f32, start_angle: f32, end_angle: f32,
+                       segments: i32, color: Color) needs { Backend } {
+    let outer = inner_radius.max(outer_radius)
+    let inner = inner_radius.min(outer_radius)
+    if outer <= 0.0 || start_angle == end_angle { return }
+    if inner <= 0.0 {
+        draw_circle_sector_lines(center, outer, start_angle, end_angle, segments, color)
+        return
+    }
+    let arc = shape_arc(outer, start_angle, end_angle, segments)
+    let angle = arc.start
+    rl_begin(RL_LINES)
+    shape_color(color)
+    if !arc.full {
+        shape_vertex(shape_arc_point(center, outer, angle))
+        shape_vertex(shape_arc_point(center, inner, angle))
+    }
+    for i in 0..arc.count {
+        shape_vertex(shape_arc_point(center, outer, angle))
+        shape_vertex(shape_arc_point(center, outer, angle + arc.step))
+        shape_vertex(shape_arc_point(center, inner, angle))
+        shape_vertex(shape_arc_point(center, inner, angle + arc.step))
+        angle += arc.step
+    }
+    if !arc.full {
+        shape_vertex(shape_arc_point(center, outer, angle))
+        shape_vertex(shape_arc_point(center, inner, angle))
+    }
+    rl_end()
+}

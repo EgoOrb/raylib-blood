@@ -1,0 +1,67 @@
+// OpenGL 3.3 vertex array and buffer operations ported from rlgl.h.
+namespace raylib
+
+priv const GL_ARRAY_BUFFER: u32 = 0x8892
+priv const GL_ELEMENT_ARRAY_BUFFER: u32 = 0x8893
+
+pub fn rl_enable_vertex_buffer(id: u32) needs { Backend } { Backend.gl_bind_buffer(GL_ARRAY_BUFFER, id) }
+pub fn rl_disable_vertex_buffer() needs { Backend } { Backend.gl_bind_buffer(GL_ARRAY_BUFFER, 0) }
+pub fn rl_enable_vertex_buffer_element(id: u32) needs { Backend } { Backend.gl_bind_buffer(GL_ELEMENT_ARRAY_BUFFER, id) }
+pub fn rl_disable_vertex_buffer_element() needs { Backend } { Backend.gl_bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0) }
+
+priv fn gl_create_buffer(target: u32, data: [u8], dynamic: bool) -> u32 needs { Backend } {
+    if !Backend.gl_texture_caps().ready { return 0 }
+    let id: u32 = 0
+    Backend.gl_gen_buffer(1, mut id)
+    Backend.gl_bind_buffer(target, id)
+    let usage = if dynamic { RL_DYNAMIC_DRAW } else { RL_STATIC_DRAW }
+    Backend.gl_buffer_data(target, data.len().to_i64(), data, usage)
+    id
+}
+
+pub fn rl_load_vertex_buffer(buffer: [u8], dynamic: bool) -> u32 needs { Backend } {
+    gl_create_buffer(GL_ARRAY_BUFFER, buffer, dynamic)
+}
+
+pub fn rl_load_vertex_buffer_element(buffer: [u8], dynamic: bool) -> u32 needs { Backend } {
+    gl_create_buffer(GL_ELEMENT_ARRAY_BUFFER, buffer, dynamic)
+}
+
+pub fn rl_update_vertex_buffer(buffer_id: u32, data: [u8], offset: i32) needs { Backend } {
+    rl_enable_vertex_buffer(buffer_id)
+    Backend.gl_buffer_update(GL_ARRAY_BUFFER, offset.to_i64(), data.len().to_i64(), data)
+}
+
+pub fn rl_update_vertex_buffer_elements(id: u32, data: [u8], offset: i32) needs { Backend } {
+    rl_enable_vertex_buffer_element(id)
+    Backend.gl_buffer_update(GL_ELEMENT_ARRAY_BUFFER, offset.to_i64(), data.len().to_i64(), data)
+}
+
+pub fn rl_load_vertex_array() -> u32 needs { Backend } {
+    if !Backend.gl_texture_caps().ready { return 0 }
+    let id: u32 = 0
+    Backend.gl_gen_vao(1, mut id)
+    id
+}
+pub fn rl_enable_vertex_array(vao_id: u32) -> bool needs { Backend } {
+    if !Backend.gl_texture_caps().ready { return false }
+    Backend.gl_bind_vao(vao_id)
+    true
+}
+pub fn rl_disable_vertex_array() needs { Backend } { Backend.gl_bind_vao(0) }
+pub fn rl_unload_vertex_array(vao_id: u32) needs { Backend } {
+    rl_disable_vertex_array()
+    Backend.gl_delete_vaos(1, [vao_id])
+}
+pub fn rl_unload_vertex_buffer(vbo_id: u32) needs { Backend } { Backend.gl_delete_buffers(1, [vbo_id]) }
+pub fn rl_enable_vertex_attribute(index: u32) needs { Backend } { Backend.gl_enable_attribute(index) }
+pub fn rl_disable_vertex_attribute(index: u32) needs { Backend } { Backend.gl_disable_attribute(index) }
+pub fn rl_set_vertex_attribute_divisor(index: u32, divisor: i32) needs { Backend } {
+    Backend.gl_divisor(index, divisor)
+}
+pub fn rl_draw_vertex_array(offset: i32, count: i32) needs { Backend } {
+    Backend.gl_draw_arrays(RL_TRIANGLES, offset, count)
+}
+pub fn rl_draw_vertex_array_instanced(offset: i32, count: i32, instances: i32) needs { Backend } {
+    Backend.gl_draw_instances(RL_TRIANGLES, offset, count, instances)
+}

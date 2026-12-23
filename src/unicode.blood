@@ -1,0 +1,58 @@
+namespace raylib
+
+pub fn get_codepoint_count(text: str) -> i32 {
+    let count: i32 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+pub fn get_codepoint_next(text: str, mut size: i32) -> i32 {
+    if text.is_empty() {
+        size = 1
+        return 0
+    }
+    size = std.text.scalar_len(text.byte(0)).to_i32()
+    std.text.scalar_at(text, 0).to_i32()
+}
+
+pub fn get_codepoint(text: str, mut size: i32) -> i32 {
+    get_codepoint_next(text, mut size)
+}
+
+/// Pass the prefix ending at the cursor. The last scalar is the previous one.
+pub fn get_codepoint_previous(text: str, mut size: i32) -> i32 {
+    if text.is_empty() {
+        size = 0
+        return 0
+    }
+    let i = text.floor_char_boundary(text.len() - 1)
+    size = (text.len() - i).to_i32()
+    std.text.scalar_at(text, i).to_i32()
+}
+
+priv fn scalar(c: i32) -> u32 {
+    if c < 0 || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) { return '?' }
+    c.to_u32()
+}
+
+pub fn codepoint_to_utf8(codepoint: i32, mut size: i32) -> str {
+    let text = std.text.from_scalar(scalar(codepoint))
+    size = text.len().to_i32()
+    text
+}
+
+pub fn load_utf8(codepoints: [i32]) -> str {
+    let text = ""
+    for c in codepoints { std.text.push_scalar(mut text, scalar(c)) }
+    text
+}
+
+pub fn unload_utf8(move text: str) { text.clear() }
+
+pub fn load_codepoints(text: str) -> Vec<i32> {
+    let result: Vec<i32> = []
+    for c in text.chars() { result.push(c.to_i32()) }
+    result
+}
+
+pub fn unload_codepoints(move codepoints: Vec<i32>) { codepoints.clear() }

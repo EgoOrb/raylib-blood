@@ -1,0 +1,91 @@
+// Ported from rlgl.h. Compute shaders and shader storage require OpenGL 4.3.
+namespace raylib
+
+priv const GL_SHADER_STORAGE_BUFFER: u32 = 0x90d2
+priv const GL_COPY_READ_BUFFER: u32 = 0x8f36
+priv const GL_COPY_WRITE_BUFFER: u32 = 0x8f37
+priv const GL_BUFFER_SIZE: u32 = 0x8764
+priv const GL_R8UI: u32 = 0x8232
+priv const GL_RED_INTEGER: u32 = 0x8d94
+priv const GL_READ_ONLY: u32 = 0x88b8
+priv const GL_READ_WRITE: u32 = 0x88ba
+pub const GL_BUFFER_UPDATE_BARRIER_BIT: u32 = 0x0200
+pub const GL_SHADER_STORAGE_BARRIER_BIT: u32 = 0x2000
+
+pub fn rl_compute_shader_dispatch(group_x: u32, group_y: u32, group_z: u32) needs { Backend } {
+    if rl_get_version() == RL_OPENGL_43 { Backend.gl_compute(group_x, group_y, group_z) }
+}
+
+/// Make writes from a compute dispatch visible to subsequent GL operations.
+pub fn rl_memory_barrier(mask: u32) needs { Backend } {
+    if rl_get_version() == RL_OPENGL_43 { Backend.gl_barrier(mask) }
+}
+
+pub fn rl_load_shader_buffer(size: u32, data: [u8], usage_hint: i32) -> u32 needs { Backend } {
+    if rl_get_version() != RL_OPENGL_43 || !Backend.gl_texture_caps().ready { return 0 }
+    if size == 0 || (!data.is_empty() && data.len() < size.to_u64()) { return 0 }
+    let id: u32 = 0
+    Backend.gl_gen_buffer(1, mut id)
+    if id == 0 { return 0 }
+    Backend.gl_bind_buffer(GL_SHADER_STORAGE_BUFFER, id)
+    let usage = if usage_hint == 0 { RL_STREAM_COPY } else { usage_hint }
+    let initial: Option<[u8]> = if data.is_empty() { .None } else { .Some(data) }
+    Backend.gl_storage_data(GL_SHADER_STORAGE_BUFFER, size.to_i64(), initial, usage)
+    if data.is_empty() {
+        Backend.gl_storage_clear(GL_SHADER_STORAGE_BUFFER, GL_R8UI, GL_RED_INTEGER, RL_UNSIGNED_BYTE.to_u32(), .None)
+    }
+    Backend.gl_bind_buffer(GL_SHADER_STORAGE_BUFFER, 0)
+    id
+}
+
+pub fn rl_unload_shader_buffer(ssbo_id: u32) needs { Backend } {
+    if rl_get_version() == RL_OPENGL_43 { Backend.gl_delete_buffers(1, [ssbo_id]) }
+}
+
+// Check in 64 bits, without adding the offset to an unchecked slice length.
+// The size query binds the destination to GL_SHADER_STORAGE_BUFFER.
+priv fn storage_range(id: u32, offset: u32, count: u64) -> bool needs { Backend } {
+    if id == 0 || count == 0 || !Backend.gl_texture_caps().ready { return false }
+    let size = rl_get_shader_buffer_size(id)
+    offset <= size && count <= (size - offset).to_u64()
+}
+
+pub fn rl_update_shader_buffer(id: u32, data: [u8], offset: u32) needs { Backend } {
+    if !storage_range(id, offset, data.len()) { return }
+    Backend.gl_storage_update(GL_SHADER_STORAGE_BUFFER, offset.to_i64(), data.len().to_i64(), data)
+}
+
+pub fn rl_get_shader_buffer_size(id: u32) -> u32 needs { Backend } {
+    if rl_get_version() != RL_OPENGL_43 { return 0 }
+    let size: i64 = 0
+    Backend.gl_bind_buffer(GL_SHADER_STORAGE_BUFFER, id)
+    Backend.gl_storage_size(GL_SHADER_STORAGE_BUFFER, GL_BUFFER_SIZE, mut size)
+    std.num.clamp(size, 0, 4294967295).to_u32()
+}
+
+pub fn rl_read_shader_buffer(id: u32, mut dest: [u8], offset: u32) needs { Backend } {
+    if !storage_range(id, offset, dest.len()) { return }
+    Backend.gl_storage_read(GL_SHADER_STORAGE_BUFFER, offset.to_i64(), dest.len().to_i64(), mut dest)
+}
+
+pub fn rl_bind_shader_buffer(id: u32, index: u32) needs { Backend } {
+    if rl_get_version() == RL_OPENGL_43 { Backend.gl_storage_bind(GL_SHADER_STORAGE_BUFFER, index, id) }
+}
+
+pub fn rl_copy_shader_buffer(dest_id: u32, src_id: u32, dest_offset: u32,
+                            src_offset: u32, count: u32) needs { Backend } {
+    if !storage_range(src_id, src_offset, count.to_u64()) || !storage_range(dest_id, dest_offset, count.to_u64()) { return }
+    if src_id == dest_id && src_offset < dest_offset + count && dest_offset < src_offset + count { return }
+    Backend.gl_bind_buffer(GL_COPY_READ_BUFFER, src_id)
+    Backend.gl_bind_buffer(GL_COPY_WRITE_BUFFER, dest_id)
+    Backend.gl_storage_copy(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, src_offset.to_i64(),
+        dest_offset.to_i64(), count.to_i64())
+}
+
+pub fn rl_bind_image_texture(id: u32, index: u32, format: i32, readonly: bool) needs { Backend } {
+    if rl_get_version() != RL_OPENGL_43 { return }
+    let pixels = gl_pixel_layout(format, Backend.gl_texture_caps())
+    if pixels.internal == 0 { return }
+    let mode = if readonly { GL_READ_ONLY } else { GL_READ_WRITE }
+    Backend.gl_bind_image(index, id, 0, false, 0, mode, pixels.internal)
+}

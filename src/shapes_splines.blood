@@ -1,0 +1,194 @@
+// Adapted from raylib's rshapes.c. See LICENSE for the original notice.
+namespace raylib
+
+pub fn get_spline_point_linear(start: Vector2, end: Vector2, t: f32) -> Vector2 {
+    shape_point(start.x*(1.0 - t) + end.x*t, start.y*(1.0 - t) + end.y*t)
+}
+
+// Store the cubic coefficients for each coordinate once per B-spline segment.
+priv fn basis_coefficients(a: f32, b: f32, c: f32, d: f32) -> [f32; 4] {
+    [(-a + 3.0*b - 3.0*c + d)/6.0,
+     (3.0*a - 6.0*b + 3.0*c)/6.0,
+     (-3.0*a + 3.0*c)/6.0,
+     (a + 4.0*b + c)/6.0]
+}
+
+priv fn basis_value(k: [f32; 4], t: f32) -> f32 {
+    k[3] + t*(k[2] + t*(k[1] + t*k[0]))
+}
+
+pub fn get_spline_point_basis(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: f32) -> Vector2 {
+    let a = basis_coefficients(p1.x, p2.x, p3.x, p4.x)
+    let b = basis_coefficients(p1.y, p2.y, p3.y, p4.y)
+    shape_point(basis_value(a, t), basis_value(b, t))
+}
+
+pub fn get_spline_point_catmull_rom(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: f32) -> Vector2 {
+    let a = -t*t*t + 2.0*t*t - t
+    let b = 3.0*t*t*t - 5.0*t*t + 2.0
+    let c = -3.0*t*t*t + 4.0*t*t + t
+    let d = t*t*t - t*t
+    shape_point(0.5*(p1.x*a + p2.x*b + p3.x*c + p4.x*d),
+                0.5*(p1.y*a + p2.y*b + p3.y*c + p4.y*d))
+}
+
+pub fn get_spline_point_bezier_quadratic(p1: Vector2, c2: Vector2, p3: Vector2, t: f32) -> Vector2 {
+    let a = (1.0 - t)*(1.0 - t)
+    let b = 2.0*(1.0 - t)*t
+    let c = t*t
+    shape_point(a*p1.x + b*c2.x + c*p3.x, a*p1.y + b*c2.y + c*p3.y)
+}
+
+pub fn get_spline_point_bezier_cubic(p1: Vector2, c2: Vector2, c3: Vector2, p4: Vector2, t: f32) -> Vector2 {
+    let u = 1.0 - t
+    let a = u*u*u
+    let b = 3.0*(u*u)*t
+    let c = 3.0*u*(t*t)
+    let d = t*t*t
+    shape_point(a*p1.x + b*c2.x + c*c3.x + d*p4.x, a*p1.y + b*c2.y + c*c3.y + d*p4.y)
+}
+
+priv const SPLINE_DIVISIONS: u64 = 24
+priv const SPLINE_STEP: f32 = 1.0/24.0
+
+@derive(Copy)
+priv struct SplineCursor {
+    point: Vector2
+    radius: Vector2 = Vector2 { x: 0.0, y: 0.0 }
+    joined: bool = false
+}
+
+// Each sample contributes two vertices offset along its normal. Carry the last
+// normal across adjoining segments so both strips have the same endpoints.
+priv fn spline_strip(mut cursor: SplineCursor, thick: f32, color: Color,
+                     sample: (u64, Vector2) -> Vector2) needs { Backend } {
+    let vertices: [Vector2; 50] = [cursor.point; 50]
+    for i in 1..=SPLINE_DIVISIONS {
+        let p = cursor.point
+        let q = sample(i, p)
+        let dx = q.x - p.x
+        let dy = q.y - p.y
+        let length = (dx*dx + dy*dy).sqrt()
+        let radius = cursor.radius
+        if length > 0.0 {
+            let scale = 0.5*thick/length
+            radius = shape_point(dy*scale, -dx*scale)
+        }
+        if i == 1 {
+            let r = if cursor.joined { cursor.radius } else { radius }
+            vertices[0] = shape_point(p.x + r.x, p.y + r.y)
+            vertices[1] = shape_point(p.x - r.x, p.y - r.y)
+        }
+        vertices[2*i] = shape_point(q.x + radius.x, q.y + radius.y)
+        vertices[2*i + 1] = shape_point(q.x - radius.x, q.y - radius.y)
+        cursor.point = q
+        cursor.radius = radius
+    }
+    cursor.joined = true
+    draw_triangle_strip(vertices, color)
+}
+
+pub fn draw_line_bezier(start: Vector2, end: Vector2, thick: f32, color: Color) needs { Backend } {
+    let cursor = SplineCursor { point: start }
+    let step = (end.x - start.x)/SPLINE_DIVISIONS.to_f32()
+    let half_height = (end.y - start.y)*0.5
+    spline_strip(mut cursor, thick, color) { i, previous =>
+        let t = i.to_f32()/(0.5*SPLINE_DIVISIONS.to_f32())
+        let y = if t < 1.0 {
+            half_height*t*t*t + start.y
+        } else {
+            let u = t - 2.0
+            half_height*(u*u*u + 2.0) + start.y
+        }
+        shape_point(previous.x + step, y)
+    }
+}
+
+pub fn draw_spline_linear(points: [Vector2], thick: f32, color: Color) needs { Backend } {
+    for i in 1..points.len() { shape_stroke(points[i - 1], points[i], thick, color) }
+}
+
+pub fn draw_spline_segment_linear(p1: Vector2, p2: Vector2, thick: f32, color: Color) needs { Backend } {
+    draw_line_ex(p1, p2, thick, color)
+}
+
+/// Each successive four-point window describes a uniform cubic B-spline segment.
+pub fn draw_spline_basis(points: [Vector2], thick: f32, color: Color) needs { Backend } {
+    if points.len() < 4 { return }
+    let cursor = SplineCursor { point: points[0] }
+    for i in 3..points.len() {
+        let a = basis_coefficients(points[i - 3].x, points[i - 2].x, points[i - 1].x, points[i].x)
+        let b = basis_coefficients(points[i - 3].y, points[i - 2].y, points[i - 1].y, points[i].y)
+        cursor.point = shape_point(a[3], b[3])
+        if i == 3 { draw_circle_v(cursor.point, thick/2.0, color) }
+        spline_strip(mut cursor, thick, color) { j, _ =>
+            let t = j.to_f32()/SPLINE_DIVISIONS.to_f32()
+            shape_point(basis_value(a, t), basis_value(b, t))
+        }
+    }
+    draw_circle_v(cursor.point, thick/2.0, color)
+}
+
+pub fn draw_spline_segment_basis(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2,
+                                thick: f32, color: Color) needs { Backend } {
+    let a = basis_coefficients(p1.x, p2.x, p3.x, p4.x)
+    let b = basis_coefficients(p1.y, p2.y, p3.y, p4.y)
+    let cursor = SplineCursor { point: shape_point(a[3], b[3]) }
+    spline_strip(mut cursor, thick, color) { i, _ =>
+        let t = i.to_f32()*SPLINE_STEP
+        shape_point(basis_value(a, t), basis_value(b, t))
+    }
+}
+
+pub fn draw_spline_catmull_rom(points: [Vector2], thick: f32, color: Color) needs { Backend } {
+    if points.len() < 4 { return }
+    let cursor = SplineCursor { point: points[1] }
+    draw_circle_v(cursor.point, thick/2.0, color)
+    for i in 3..points.len() {
+        spline_strip(mut cursor, thick, color) { j, _ =>
+            get_spline_point_catmull_rom(points[i - 3], points[i - 2], points[i - 1], points[i],
+                j.to_f32()/SPLINE_DIVISIONS.to_f32())
+        }
+    }
+    draw_circle_v(cursor.point, thick/2.0, color)
+}
+
+pub fn draw_spline_segment_catmull_rom(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2,
+                                      thick: f32, color: Color) needs { Backend } {
+    let cursor = SplineCursor { point: p2 }
+    spline_strip(mut cursor, thick, color) { i, _ =>
+        get_spline_point_catmull_rom(p1, p2, p3, p4, i.to_f32()*SPLINE_STEP)
+    }
+}
+
+pub fn draw_spline_bezier_quadratic(points: [Vector2], thick: f32, color: Color) needs { Backend } {
+    let i: u64 = 2
+    while i < points.len() {
+        draw_spline_segment_bezier_quadratic(points[i - 2], points[i - 1], points[i], thick, color)
+        i += 2
+    }
+}
+
+pub fn draw_spline_segment_bezier_quadratic(p1: Vector2, c2: Vector2, p3: Vector2,
+                                           thick: f32, color: Color) needs { Backend } {
+    let cursor = SplineCursor { point: p1 }
+    spline_strip(mut cursor, thick, color) { i, _ =>
+        get_spline_point_bezier_quadratic(p1, c2, p3, i.to_f32()*SPLINE_STEP)
+    }
+}
+
+pub fn draw_spline_bezier_cubic(points: [Vector2], thick: f32, color: Color) needs { Backend } {
+    let i: u64 = 3
+    while i < points.len() {
+        draw_spline_segment_bezier_cubic(points[i - 3], points[i - 2], points[i - 1], points[i], thick, color)
+        i += 3
+    }
+}
+
+pub fn draw_spline_segment_bezier_cubic(p1: Vector2, c2: Vector2, c3: Vector2, p4: Vector2,
+                                       thick: f32, color: Color) needs { Backend } {
+    let cursor = SplineCursor { point: p1 }
+    spline_strip(mut cursor, thick, color) { i, _ =>
+        get_spline_point_bezier_cubic(p1, c2, c3, p4, i.to_f32()*SPLINE_STEP)
+    }
+}

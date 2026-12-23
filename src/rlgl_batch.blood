@@ -1,0 +1,182 @@
+// Adapted from raylib's rlgl.h. See LICENSE.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct GlBatch {
+    draw: RlDrawCall
+    count: i32
+    used: i32
+    capacity: i32
+    pending: u32
+    fallback: u32
+    depth: f32
+    transformed: bool
+}
+
+// Quad indices refer to groups of four vertices. Draws of other primitive
+// types leave padding in the same vertex buffer before the next draw begins.
+priv fn gl_draw_padding(mode: i32, vertices: i32) -> i32 {
+    if mode == RL_LINES { return vertices%4 }
+    if mode == RL_TRIANGLES { return if vertices < 4 { 1 } else { 4 - vertices%4 } }
+    0
+}
+
+priv fn gl_flush_if_full(batch: GlBatch, extra: i32) -> bool needs { Backend } {
+    if batch.capacity <= 0 || extra < batch.capacity - batch.used { return false }
+    rl_draw_render_batch_active()
+    let fresh = Backend.gl_batch()
+    fresh.draw.mode = batch.draw.mode
+    fresh.draw.texture_id = batch.draw.texture_id
+    Backend.gl_store_batch(move fresh)
+    true
+}
+
+pub fn rl_check_render_batch_limit(v_count: i32) -> bool needs { Backend } {
+    gl_flush_if_full(Backend.gl_batch(), v_count)
+}
+
+priv fn gl_next_draw(batch: GlBatch) -> GlBatch needs { Backend } {
+    let current = batch
+    if current.draw.vertex_count > 0 {
+        let padding = gl_draw_padding(current.draw.mode, current.draw.vertex_count)
+        if gl_flush_if_full(current, padding) { return Backend.gl_batch() }
+        current.draw.vertex_alignment = padding
+        let saved = current
+        Backend.gl_store_batch(move saved)
+        current.used += padding
+        current.count += 1
+        current.draw.vertex_count = 0
+        current.draw.vertex_alignment = 0
+    }
+    if current.count >= RL_DEFAULT_BATCH_DRAWCALLS {
+        rl_draw_render_batch_active()
+        return Backend.gl_batch()
+    }
+    current
+}
+
+pub fn rl_begin(mode: i32) needs { Backend } {
+    let batch = Backend.gl_batch()
+    if batch.count == 0 || batch.draw.mode == mode { return }
+    let next = gl_next_draw(batch)
+    next.draw.mode = mode
+    next.draw.texture_id = next.pending
+    next.pending = next.fallback
+    Backend.gl_store_batch(move next)
+}
+
+pub fn rl_end() needs { Backend } {
+    let batch = Backend.gl_batch()
+    batch.depth += 1.0/20000.0
+    Backend.gl_store_batch(move batch)
+}
+
+pub fn rl_set_texture(id: u32) needs { Backend } {
+    let batch = Backend.gl_batch()
+    if batch.count == 0 { return }
+    if id == 0 {
+        if batch.used >= batch.capacity {
+            rl_draw_render_batch_active()
+            batch = Backend.gl_batch()
+        }
+        batch.pending = batch.fallback
+    } else {
+        if batch.draw.texture_id != id {
+            batch = gl_next_draw(batch)
+            batch.draw.texture_id = id
+        }
+        batch.pending = id
+    }
+    Backend.gl_store_batch(move batch)
+}
+
+priv fn gl_primitive_size(mode: i32) -> i32 {
+    if mode == RL_LINES { return 2 }
+    if mode == RL_TRIANGLES { return 3 }
+    if mode == RL_QUADS { return 4 }
+    0
+}
+
+priv fn gl_vertex(batch: GlBatch, position: Vector3) needs { Backend } {
+    if batch.capacity <= 0 { return }
+    // Never split a line, triangle or quad across two GPU submissions.
+    if batch.used > batch.capacity - 4 {
+        let group = gl_primitive_size(batch.draw.mode)
+        if group > 0 && batch.draw.vertex_count%group == 0 {
+            let _ = gl_flush_if_full(batch, group + 1)
+        }
+    }
+    let p = if batch.transformed { vector3_transform(position, rl_get_matrix_transform()) } else { position }
+    Backend.gl_vertex(move p)
+}
+
+pub fn rl_vertex3f(x: f32, y: f32, z: f32) needs { Backend } {
+    gl_vertex(Backend.gl_batch(), Vector3 { x, y, z })
+}
+
+pub fn rl_vertex2f(x: f32, y: f32) needs { Backend } {
+    let batch = Backend.gl_batch()
+    gl_vertex(batch, Vector3 { x, y, z: batch.depth })
+}
+
+pub fn rl_vertex2i(x: i32, y: i32) needs { Backend } {
+    rl_vertex2f(x.to_f32(), y.to_f32())
+}
+
+pub fn rl_normal3f(x: f32, y: f32, z: f32) needs { Backend } {
+    let normal = Vector3 { x, y, z }
+    if Backend.gl_stack().transformed {
+        // Translation does not affect a direction. Preserve its magnitude.
+        let m = rl_get_matrix_transform()
+        normal = Vector3 {
+            x: m.m0*x + m.m4*y + m.m8*z
+            y: m.m1*x + m.m5*y + m.m9*z
+            z: m.m2*x + m.m6*y + m.m10*z
+        }
+    }
+    Backend.gl_normal(move normal)
+}
+
+priv fn gl_byte(value: f32) -> u8 { (value*255.0).to_i32_sat().to_u8() }
+
+pub fn rl_color4f(x: f32, y: f32, z: f32, w: f32) needs { Backend } {
+    rl_color4ub(gl_byte(x), gl_byte(y), gl_byte(z), gl_byte(w))
+}
+
+pub fn rl_color3f(x: f32, y: f32, z: f32) needs { Backend } {
+    rl_color4ub(gl_byte(x), gl_byte(y), gl_byte(z), 255)
+}
+
+// rlgl retains the selected batch. Keep its address stable in the backend,
+// restoring the default batch before the owner can release it.
+priv struct BatchStorage {
+    batch: Option<std.ffi.MutPtr<u8>>
+}
+
+pub linear struct RlRenderBatch {
+    priv storage: BatchStorage
+}
+
+pub fn rl_load_render_batch(num_buffers: i32, buffer_elements: i32) -> RlRenderBatch needs { Backend } {
+    let batch = Backend.new_batch(num_buffers, buffer_elements)
+    RlRenderBatch { storage: BatchStorage { batch } }
+}
+
+pub fn rl_set_render_batch_active(batch: RlRenderBatch) needs { Backend } {
+    Backend.gl_select_batch(batch.storage.batch)
+}
+
+pub fn rl_reset_render_batch() needs { Backend } { Backend.gl_select_batch(.None) }
+
+pub fn rl_draw_render_batch(batch: RlRenderBatch) needs { Backend } {
+    if batch.storage.batch is .Some(p) { Backend.draw_batch(p) }
+}
+
+pub fn rl_unload_render_batch(move batch: RlRenderBatch) needs { Backend } {
+    let RlRenderBatch { storage } = batch
+    if storage.batch is .Some(p) { Backend.free_batch(p) }
+}
+
+pub fn rl_draw_render_batch_active() needs { Backend } {
+    if Backend.gl_texture_caps().ready { Backend.gl_flush() }
+}

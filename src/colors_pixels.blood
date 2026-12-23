@@ -1,0 +1,170 @@
+// Adapted from rtextures.c and rlgl.h. See LICENSE.
+namespace raylib
+
+priv fn pixel_bytes(format: i32) -> i32 {
+    if format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE { return 1 }
+    if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8 { return 3 }
+    if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 || format == PIXELFORMAT_UNCOMPRESSED_R32 { return 4 }
+    if format == PIXELFORMAT_UNCOMPRESSED_R32G32B32 { return 12 }
+    if format == PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 { return 16 }
+    if format == PIXELFORMAT_UNCOMPRESSED_R16G16B16 { return 6 }
+    if format == PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 { return 8 }
+    if format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA || format == PIXELFORMAT_UNCOMPRESSED_R5G6B5 ||
+        format == PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 || format == PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 ||
+        format == PIXELFORMAT_UNCOMPRESSED_R16 { return 2 }
+    0
+}
+
+/// Byte count for one mip level. Reject allocations at or above INT_MAX.
+pub fn get_pixel_data_size(width: i32, height: i32, format: i32) -> i32 {
+    if width <= 0 || height <= 0 { return 0 }
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let stride = pixel_bytes(format).to_u64()
+    if format >= PIXELFORMAT_COMPRESSED_DXT1_RGB && format <= PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA {
+        // Each ASTC block occupies 16 bytes, including incomplete edge blocks.
+        // PVRTC 4bpp requires at least two blocks on each axis at every level.
+        let block: u64 = if format == PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA { 8 } else { 4 }
+        let pvrtc = format == PIXELFORMAT_COMPRESSED_PVRT_RGB || format == PIXELFORMAT_COMPRESSED_PVRT_RGBA
+        let minimum: u64 = if pvrtc { 2 } else { 1 }
+        w = std.num.max(minimum, (w + block - 1)/block)
+        h = std.num.max(minimum, (h + block - 1)/block)
+        stride = if format == PIXELFORMAT_COMPRESSED_DXT3_RGBA || format == PIXELFORMAT_COMPRESSED_DXT5_RGBA ||
+            format == PIXELFORMAT_COMPRESSED_ETC2_EAC_RGBA || format == PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA ||
+            format == PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA { 16 }
+        else { 8 }
+    }
+    if stride == 0 || w*h > 2147483646/stride { return 0 }
+    (w*h*stride).to_i32()
+}
+
+priv fn gray_value(c: Vector4) -> f32 {
+    c.x*0.299 + c.y*0.587 + c.z*0.114
+}
+
+priv fn gray_color(gray: u8, alpha: u8) -> Color {
+    Color { r: gray, g: gray, b: gray, a: alpha }
+}
+
+// The byte layout of packed and floating-point pixels on raylib's Linux/x86-64 backend.
+priv fn read_rgba(p: [u8]) -> Color {
+    Color { r: p[0], g: p[1], b: p[2], a: p[3] }
+}
+
+priv fn pixel_float(p: [u8], offset: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u32_le(p, offset))
+}
+
+priv fn pixel_half(p: [u8], offset: u64) -> f32 {
+    std.f16.from_bits(std.bytes.load_u16_le(p, offset)).to_f32()
+}
+
+priv fn unpack_pixel(p: [u8], format: i32) -> Vector4 {
+    if format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE || format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA {
+        let gray = p[0].to_f32()/255.0
+        let a = if format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA { p[1].to_f32()/255.0 } else { 1.0 }
+        return Vector4 { x: gray, y: gray, z: gray, w: a }
+    }
+    if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8 || format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 {
+        let a = if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 { p[3].to_f32()/255.0 } else { 1.0 }
+        return Vector4 { x: p[0].to_f32()/255.0, y: p[1].to_f32()/255.0, z: p[2].to_f32()/255.0, w: a }
+    }
+    if format >= PIXELFORMAT_UNCOMPRESSED_R32 && format <= PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 {
+        if format == PIXELFORMAT_UNCOMPRESSED_R32 { return Vector4 { x: pixel_float(p, 0), y: 0.0, z: 0.0, w: 1.0 } }
+        let a = if format == PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 { pixel_float(p, 12) } else { 1.0 }
+        return Vector4 { x: pixel_float(p, 0), y: pixel_float(p, 4), z: pixel_float(p, 8), w: a }
+    }
+    if format >= PIXELFORMAT_UNCOMPRESSED_R16 && format <= PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 {
+        if format == PIXELFORMAT_UNCOMPRESSED_R16 { return Vector4 { x: pixel_half(p, 0), y: 0.0, z: 0.0, w: 1.0 } }
+        let a = if format == PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 { pixel_half(p, 6) } else { 1.0 }
+        return Vector4 { x: pixel_half(p, 0), y: pixel_half(p, 2), z: pixel_half(p, 4), w: a }
+    }
+    let bits = std.bytes.load_u16_le(p, 0)
+    if format == PIXELFORMAT_UNCOMPRESSED_R5G6B5 {
+        return Vector4 {
+            x: (bits >> 11).to_f32()*(1.0/31.0)
+            y: ((bits >> 5) & 63).to_f32()*(1.0/63.0)
+            z: (bits & 31).to_f32()*(1.0/31.0)
+            w: 1.0
+        }
+    }
+    if format == PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 {
+        return Vector4 {
+            x: (bits >> 11).to_f32()*(1.0/31.0)
+            y: ((bits >> 6) & 31).to_f32()*(1.0/31.0)
+            z: ((bits >> 1) & 31).to_f32()*(1.0/31.0)
+            w: (bits & 1).to_f32()
+        }
+    }
+    Vector4 {
+        x: (bits >> 12).to_f32()*(1.0/15.0)
+        y: ((bits >> 8) & 15).to_f32()*(1.0/15.0)
+        z: ((bits >> 4) & 15).to_f32()*(1.0/15.0)
+        w: (bits & 15).to_f32()*(1.0/15.0)
+    }
+}
+
+priv fn quantize_pixel(c: f32, scale: f32) -> u16 {
+    std.f32.round(std.f32.clamp(c, 0.0, 1.0)*scale).to_u16()
+}
+
+priv fn pack_pixel(mut p: [u8], format: i32, c: Vector4) {
+    if format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE || format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA {
+        p[0] = color_byte(gray_value(c)*255.0)
+        if format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA { p[1] = color_byte(c.w*255.0) }
+    } else if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8 || format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 {
+        p[0] = color_byte(c.x*255.0)
+        p[1] = color_byte(c.y*255.0)
+        p[2] = color_byte(c.z*255.0)
+        if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 { p[3] = color_byte(c.w*255.0) }
+    } else if format >= PIXELFORMAT_UNCOMPRESSED_R32 && format <= PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 {
+        std.bytes.store_u32_le_slice(mut p, 0, c.x.to_bits())
+        if format != PIXELFORMAT_UNCOMPRESSED_R32 {
+            std.bytes.store_u32_le_slice(mut p, 4, c.y.to_bits())
+            std.bytes.store_u32_le_slice(mut p, 8, c.z.to_bits())
+        }
+        if format == PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 { std.bytes.store_u32_le_slice(mut p, 12, c.w.to_bits()) }
+    } else if format >= PIXELFORMAT_UNCOMPRESSED_R16 && format <= PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 {
+        std.bytes.store_u16_le_slice(mut p, 0, c.x.to_f16().to_bits())
+        if format != PIXELFORMAT_UNCOMPRESSED_R16 {
+            std.bytes.store_u16_le_slice(mut p, 2, c.y.to_f16().to_bits())
+            std.bytes.store_u16_le_slice(mut p, 4, c.z.to_f16().to_bits())
+        }
+        if format == PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 { std.bytes.store_u16_le_slice(mut p, 6, c.w.to_f16().to_bits()) }
+    } else {
+        let bits = if format == PIXELFORMAT_UNCOMPRESSED_R5G6B5 {
+            (quantize_pixel(c.x, 31.0) << 11) | (quantize_pixel(c.y, 63.0) << 5) | quantize_pixel(c.z, 31.0)
+        } else if format == PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 {
+            let alpha: u16 = if c.w > 50.0/255.0 { 1 } else { 0 }
+            (quantize_pixel(c.x, 31.0) << 11) | (quantize_pixel(c.y, 31.0) << 6) | (quantize_pixel(c.z, 31.0) << 1) | alpha
+        } else {
+            (quantize_pixel(c.x, 15.0) << 12) | (quantize_pixel(c.y, 15.0) << 8) |
+                (quantize_pixel(c.z, 15.0) << 4) | quantize_pixel(c.w, 15.0)
+        }
+        std.bytes.store_u16_le_slice(mut p, 0, bits)
+    }
+}
+
+/// Read a pixel from the start of the slice. An unsupported or short buffer gives BLANK.
+pub fn get_pixel_color(src: [u8], format: i32) -> Color {
+    let n = pixel_bytes(format)
+    if n == 0 || src.len() < n.to_u64() { return BLANK }
+    if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 { return read_rgba(src) }
+    let c = color_from_normalized(unpack_pixel(src, format))
+    if format == PIXELFORMAT_UNCOMPRESSED_R32 || format == PIXELFORMAT_UNCOMPRESSED_R16 { return gray_color(c.r, 255) }
+    c
+}
+
+/// Write a pixel only when the entire encoded value fits the destination.
+pub fn set_pixel_color(mut dst: [u8], color: Color, format: i32) {
+    let n = pixel_bytes(format)
+    if n == 0 || dst.len() < n.to_u64() { return }
+    if format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 {
+        dst[0] = color.r
+        dst[1] = color.g
+        dst[2] = color.b
+        dst[3] = color.a
+    } else {
+        pack_pixel(mut dst, format, color_normalize(color))
+    }
+}

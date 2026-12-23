@@ -1,0 +1,138 @@
+// Adapted from raylib's rtext.c. See LICENSE.
+namespace raylib
+
+@derive(Copy)
+priv struct AtlasItem {
+    index: u64
+    width: i32
+    height: i32
+}
+
+// Bottom-left skyline packing. Preserve input order for equal-size rectangles.
+// Width is rounded up for the fit test, as in stb_rect_pack with one node per glyph.
+priv fn pack_skyline(mut items: Vec<AtlasItem>, mut rects: [Rectangle], width: i32, height: i32, padding: i32) {
+    items.sort_by { a, b =>
+        if a.height != b.height { std.Ord.cmp(b.height, a.height) }
+        else if a.width != b.width { std.Ord.cmp(b.width, a.width) }
+        else { std.Ord.cmp(a.index, b.index) }
+    }
+    let count = items.len().to_i32()
+    let align = (width + count - 1)/count
+    let floor: Vec<i32> = []
+    let edges: Vec<bool> = []
+    for i in 0..width {
+        floor.push(0)
+        edges.push(i == 0)
+    }
+    for item in items {
+        let w = item.width + 2*padding
+        let h = item.height + 2*padding
+        let span = ((w + align - 1)/align)*align
+        let best_x: i32 = 0
+        let best_y = height + 1
+        if w == 0 || h == 0 { best_y = 0 }
+        else if span <= width && h <= height {
+            for x in 0..=(width - span) {
+                if !edges[x.to_u64()] { continue }
+                let y: i32 = 0
+                for i in x..(x + span) {
+                    y = std.num.max(y, floor[i.to_u64()])
+                    if y >= best_y { break }
+                }
+                if y < best_y {
+                    best_x = x
+                    best_y = y
+                    if y == 0 { break }
+                }
+            }
+        }
+        let rec = image_rect(2147483647, 2147483647, item.width, item.height)
+        if best_y <= height - h || w == 0 || h == 0 {
+            rec = image_rect(best_x + padding, best_y + padding, item.width, item.height)
+            if w > 0 && h > 0 {
+                for x in best_x..(best_x + w) {
+                    floor[x.to_u64()] = best_y + h
+                    edges[x.to_u64()] = x == best_x
+                }
+                if best_x + w < width { edges[(best_x + w).to_u64()] = true }
+            }
+        }
+        rects[item.index] = rec
+    }
+}
+
+priv fn pack_rows(items: [AtlasItem], mut rects: [Rectangle], w: i32, h: i32, size: i32, pad: i32) -> i32 {
+    let x = pad
+    let y = pad
+    let height = h
+    for item in items {
+        if x >= w - item.width - 2*pad {
+            x = pad
+            y += size + 2*pad
+            if y > height - size - pad { height *= 2 }
+            if get_pixel_data_size(w, height, PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA) == 0 { return 0 }
+        }
+        rects[item.index] = image_rect(x, y, item.width, item.height)
+        x += item.width + 2*pad
+    }
+    height
+}
+
+priv fn empty_atlas() -> (Image, Vec<Rectangle>) {
+    (empty_image(), [])
+}
+
+/// Pack glyph coverage into a gray-alpha atlas. The rectangle vector
+/// has one entry per input glyph in the original order, regardless of sorting.
+pub fn gen_image_font_atlas(glyphs: [GlyphInfo], size: i32, padding: i32, method: i32) -> (Image, Vec<Rectangle>) {
+    let count = glyphs.len()
+    if count == 0 || size <= 0 || padding < 0 || method < 0 || method > 1 { return empty_atlas() }
+    if count > 2147483646/std.mem.size_of<Rectangle>() || size > 32768 || padding > 32768 { return empty_atlas() }
+    let items: Vec<AtlasItem> = Vec.with_capacity(count)
+    let total: i64 = 0
+    for i in 0..count {
+        let im = glyphs[i].image
+        if im.width < 0 || im.height < 0 || im.width > 32768 || im.height > 32768 { return empty_atlas() }
+        if !im.data.is_empty() && !has_pixels(im) { return empty_atlas() }
+        total += (im.width + 2*padding).to_i64()
+        if total > 2147483647 { return empty_atlas() }
+        items.push(AtlasItem { index: i, width: im.width, height: im.height })
+    }
+    let area = (total*(size + 2*padding).to_i64()).to_f32()*1.2
+    let width = next_image_power(area.sqrt().ceil().to_i32_sat())
+    if width == 0 || width > 32768 { return empty_atlas() }
+    let height = if area < (width*width/2).to_f32() { width/2 } else { width }
+    let rects: Vec<Rectangle> = Vec.with_capacity(count)
+    for i in 0..count { rects.push(image_rect(0, 0, 0, 0)) }
+    if method == 0 { height = pack_rows(items, mut rects, width, height, size, padding) }
+    else { pack_skyline(mut items, mut rects, width, height, padding) }
+    let atlas = allocate_image(width, height, PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA)
+    if atlas.data.is_empty() { return empty_atlas() }
+    // White texels with the glyph coverage stored in the alpha channel.
+    for i in 0..(width*height).to_u64() {
+        atlas.data[2*i] = 255
+        atlas.data[2*i + 1] = 0
+    }
+    for i in 0..count {
+        let glyph = glyphs[i].image
+        if glyph.data.is_empty() { continue }
+        let rec = rects[i]
+        let x = rec.x.to_i32_sat()
+        let y = rec.y.to_i32_sat()
+        if x >= width || y >= height { continue }
+        for row in 0..std.num.min(glyph.height, height - y) {
+            for col in 0..std.num.min(glyph.width, width - x) {
+                let idx = row*glyph.width + col
+                let alpha = if glyph.format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE { glyph.data[idx.to_u64()] }
+                    else { read_color(glyph, idx).a }
+                atlas.data[(2*((y + row)*width + x + col) + 1).to_u64()] = alpha
+            }
+        }
+    }
+    if width >= 3 && height >= 3 {
+        for y in (height - 3)..height {
+            for x in (width - 3)..width { atlas.data[(2*(y*width + x) + 1).to_u64()] = 255 }
+        }
+    }
+    (atlas, rects)
+}

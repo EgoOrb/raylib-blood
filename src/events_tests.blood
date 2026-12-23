@@ -1,0 +1,108 @@
+namespace raylib
+
+priv fn inject(kind: u32, a: i32, b: i32, c: i32) needs { Backend } {
+    play_automation_event(AutomationEvent { frame: 0, r#type: kind, params: [a, b, c, 0] })
+}
+
+test "playback shares the keyboard FIFO, touch, wheel and pad states with frame recording" {
+    provide { Backend } {
+        assert std.mem.size_of<InputState>() == Backend.input_size().to_u64()
+        let old = Backend.input()
+        defer Backend.store_input(move old)
+        defer set_automation_event_base_frame(0)
+        inject(INPUT_KEY_DOWN, 512, 0, 0)
+        inject(INPUT_KEY_DOWN, KEY_A, 0, 0)
+        inject(INPUT_KEY_DOWN, KEY_B, 0, 0)
+        inject(INPUT_MOUSE_BUTTON_DOWN, MOUSE_BUTTON_LEFT, 0, 0)
+        inject(INPUT_MOUSE_WHEEL_MOTION, -2, 1, 0)
+        inject(INPUT_TOUCH_POSITION, 2, 40, 50)
+        inject(INPUT_GAMEPAD_CONNECT, 2, 0, 0)
+        inject(INPUT_GAMEPAD_BUTTON_DOWN, 2, 4, 0)
+        inject(INPUT_GAMEPAD_AXIS_MOTION, 2, 1, -16384)
+        assert is_key_pressed(KEY_A)
+        assert get_key_pressed() == KEY_A && get_key_pressed() == KEY_B
+        assert get_key_pressed() == 0
+        assert is_mouse_button_down(MOUSE_BUTTON_LEFT)
+        assert get_mouse_wheel_move() == -2.0
+        assert get_touch_position(2).x == 40.0 && get_touch_position(2).y == 50.0
+        assert is_gamepad_available(2) && is_gamepad_button_pressed(2, 4)
+        assert get_gamepad_axis_movement(2, 1) == -0.5
+        let slot = begin_recording(42)
+        inject(INPUT_KEY_UP, KEY_A, 0, 0)
+        assert is_key_down(KEY_A)
+        record_events()
+        let list = end_recording(move slot)
+        defer unload_automation_event_list(move list)
+        assert list.count >= 7
+        let first = list.events[0]
+        assert first.frame == 42 && first.r#type == INPUT_KEY_DOWN && first.params[0] == KEY_A
+        inject(INPUT_KEY_UP, KEY_A, 0, 0)
+        assert is_key_up(KEY_A)
+    }
+}
+
+test "automation file tolerates comments, malformed events and incorrect counts" {
+    provide { Backend, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("raylib-replay-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("input.rae")?
+        assert save_file_text(path, "# test\nc 300000\ne 0 2 65 0 0 0 // Event: INPUT_KEY_DOWN\ne 3 2 7\ne 1 4 broken\ne 47 7 -15 300 0 0")
+        let list = load_automation_event_list(.Some(path.clone()))
+        defer unload_automation_event_list(move list)
+        assert list.count == 2 && list.capacity == MAX_AUTOMATION_EVENTS
+        assert export_automation_event_list(list, path)
+        assert (read_text(path) ?? "").contains("c 2\ne 0 2 65 0 0 0 // Event: INPUT_KEY_DOWN")
+        let copy = load_automation_event_list(.Some(path))
+        defer unload_automation_event_list(move copy)
+        assert copy.count == 2 && copy.events[1].params[0] == -15
+    }
+}
+
+test "polling retains input transitions and maps GLFW controller buttons" {
+    provide { Backend } {
+        let input = Backend.input()
+        input.keyboard.keys[KEY_B.to_u64()] = 1
+        input.keyboard.repeat[2] = 1
+        input.keyboard.presses.count = 1
+        input.mouse.position = Vector2 { x: 30.0, y: 80.0 }
+        input.mouse.scale = Vector2 { x: 2.0, y: 0.25 }
+        input.mouse.wheel = vector2_one()
+        reset_inputs(mut input)
+        assert input.keyboard.previous[KEY_B.to_u64()] == 1
+        assert input.keyboard.repeat[2] == 0 && input.keyboard.presses.count == 0
+        assert input.touch.positions[0].x == 60.0 && input.touch.positions[0].y == 20.0
+        assert input.mouse.previous_wheel.x == 1.0 && input.mouse.wheel.x == 0.0
+        let pad = GlfwGamepad { buttons: [0; 15], axes: [0.0; 6] }
+        pad.buttons[0] = 1
+        pad.axes[5] = 0.7
+        map_pad(mut input.pads, 3, pad)
+        assert input.pads.buttons[96 + GAMEPAD_BUTTON_RIGHT_FACE_DOWN.to_u64()] == 1
+        assert input.pads.last_button == GAMEPAD_BUTTON_RIGHT_TRIGGER_2
+        pad.axes[5] = -1.0
+        map_pad(mut input.pads, 3, pad)
+        assert input.pads.previous[96 + GAMEPAD_BUTTON_RIGHT_TRIGGER_2.to_u64()] == 1
+        assert input.pads.buttons[96 + GAMEPAD_BUTTON_RIGHT_TRIGGER_2.to_u64()] == 0
+    }
+}
+
+test "a stale recording cannot detach the active recorder" {
+    provide { Backend } {
+        let first = begin_recording(0)
+        let second = begin_recording(0)
+        assert end_recording(move first).count == 0
+        record(0, INPUT_KEY_DOWN, KEY_A, 0, 0)
+        let list = end_recording(move second)
+        assert list.count == 1 && list.events[0].params[0] == KEY_A
+    }
+}
+
+test "seeding a recording copies the initial list and consumes the session" {
+    provide { Backend } {
+        let events: Vec<AutomationEvent> = [AutomationEvent { frame: 2, r#type: INPUT_KEY_DOWN, params: [1, 2, 3, 4] }]
+        let list = automation_event_list(move events)
+        let session = set_automation_event_list(list)
+        unload_automation_event_list(move list)
+        let saved = end_recording(move session)
+        assert automation_events(saved).len() == 1 && automation_events(saved)[0].params[3] == 4
+    }
+}

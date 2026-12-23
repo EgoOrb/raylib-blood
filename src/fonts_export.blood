@@ -1,0 +1,67 @@
+// Adapted from raylib's ExportFontAsCode. See LICENSE.
+namespace raylib
+
+// Restrict the generated C identifier to ASCII even when the file name is arbitrary UTF-8.
+priv fn font_identifier(path: str) -> str {
+    let stem = get_file_name_without_ext(path)
+    let name = std.bytes.Bytes.new()
+    for i in 0..stem.len() {
+        let c = stem.byte(i)
+        if std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == '_' { name.push_byte(c) }
+        else { name.push_byte('_') }
+    }
+    text_to_pascal(name.to_str() ?? "")
+}
+
+priv fn font_header(font: Font, atlas: Image, name: str) -> str {
+    let size = get_pixel_data_size(atlas.width, atlas.height, atlas.format)
+    if size <= 0 || !has_pixels(atlas) || !is_font_valid(font) { return "" }
+    let bytes = compress_data(atlas.data[..size.to_u64()])
+    if bytes.is_empty() { return "" }
+    let upper = text_to_upper(name)
+    let macro_name = "COMPRESSED_DATA_SIZE_FONT_$upper"
+    let out = std.bytes.Bytes.new()
+    out.push_str("// raylib-blood font export. Include raylib.h before this file.\n")
+    out.push_str("// Record the name, creator and license of your font here.\n")
+    out.push_str("// The glyph tables use static storage. Release only the texture.\n\n")
+    out.push_str("#define $macro_name ${bytes.len()}\n")
+    out.push_str("static unsigned char fontData_$name[$macro_name] = {")
+    for i in 0..bytes.len() {
+        if i%20 == 0 { out.push_str("\n    ") }
+        let b = bytes[i].to_u64()
+        out.push_str("0x")
+        out.push_byte(std.enc.hex_digit_lower(b >> 4))
+        out.push_byte(std.enc.hex_digit_lower(b & 15))
+        out.push_str(", ")
+    }
+    out.push_str("\n};\n\nstatic Rectangle fontRecs_$name[${font.glyphs.len()}] = {\n")
+    for i in 0..font.glyphs.len() {
+        let r = font.recs[i]
+        out.push_str("    { ${r.x.round().to_i32_sat()}, ${r.y.round().to_i32_sat()}, ${r.width.round().to_i32_sat()}, ${r.height.round().to_i32_sat()} },\n")
+    }
+    out.push_str("};\n\nstatic GlyphInfo fontGlyphs_$name[${font.glyphs.len()}] = {\n")
+    for i in 0..font.glyphs.len() {
+        let g = font.glyphs[i]
+        out.push_str("    { ${g.value}, ${g.offset_x}, ${g.offset_y}, ${g.advance_x}, { 0 } },\n")
+    }
+    out.push_str("};\n\nstatic Font LoadFont_$name(void)\n{\n")
+    out.push_str("    Font font = { 0 };\n    int size = 0;\n")
+    out.push_str("    unsigned char *data = DecompressData(fontData_$name, $macro_name, &size);\n")
+    out.push_str("    if (!data || size != $size) { MemFree(data); return font; }\n")
+    out.push_str("    Image atlas = { data, ${atlas.width}, ${atlas.height}, 1, ${atlas.format} };\n")
+    out.push_str("    font.baseSize = ${font.base_size};\n")
+    out.push_str("    font.glyphCount = ${font.glyphs.len()};\n")
+    out.push_str("    font.glyphPadding = ${font.glyph_padding};\n")
+    out.push_str("    font.texture = LoadTextureFromImage(atlas);\n    UnloadImage(atlas);\n")
+    out.push_str("    font.recs = fontRecs_$name;\n    font.glyphs = fontGlyphs_$name;\n")
+    out.push_str("    return font;\n}\n")
+    out.to_str() ?? ""
+}
+
+/// Generate a raylib-compatible C header with a DEFLATE-compressed font atlas.
+pub fn export_font_as_code(font: Font, file_name: str) -> bool needs { Backend } {
+    if !is_font_valid(font) || font.texture.id == 0 { return false }
+    let atlas = load_image_from_texture(font.texture)
+    let contents = font_header(font, atlas, font_identifier(file_name))
+    !contents.is_empty() && save_file_text(file_name, contents)
+}

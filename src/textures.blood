@@ -1,0 +1,171 @@
+// Adapted from raylib's rtextures.c. See LICENSE for the original notice.
+namespace raylib
+
+/// A single owner releases a loaded GPU texture. Texture is the descriptor
+/// passed to drawing, material and shader operations.
+pub linear struct OwnedTexture {
+    priv texture: Texture
+}
+
+/// The framebuffer owns both attachments. A view of either is valid only
+/// while the target remains live.
+pub linear struct RenderTexture {
+    priv id: u32
+    priv texture: Texture
+    priv depth: Texture
+}
+
+priv fn empty_texture() -> Texture {
+    Texture { id: 0, width: 0, height: 0, mipmaps: 0, format: 0 }
+}
+
+priv fn empty_render_texture() -> RenderTexture {
+    RenderTexture { id: 0, texture: empty_texture(), depth: empty_texture() }
+}
+
+pub fn texture_view(owner: OwnedTexture) -> view Texture { owner.texture }
+
+priv fn take_texture(move owner: OwnedTexture) -> Texture {
+    let OwnedTexture { texture } = move owner
+    texture
+}
+
+pub fn texture_width(texture: Texture) -> i32 { texture.width }
+pub fn texture_height(texture: Texture) -> i32 { texture.height }
+pub fn texture_id(texture: Texture) -> u32 { texture.id }
+pub fn texture_mipmap_count(texture: Texture) -> i32 { texture.mipmaps }
+pub fn texture_pixel_format(texture: Texture) -> i32 { texture.format }
+pub fn render_texture_color(target: RenderTexture) -> view Texture { target.texture }
+pub fn render_texture_depth(target: RenderTexture) -> view Texture { target.depth }
+pub fn render_texture_id(target: RenderTexture) -> u32 { target.id }
+
+pub fn load_texture(file_name: str) -> OwnedTexture needs { Backend } {
+    OwnedTexture { texture: load_texture_descriptor(file_name) }
+}
+
+// Material and font loaders are owners in their own right. Transfer the
+// descriptor directly to them instead of creating a second release obligation.
+priv fn load_texture_descriptor(file_name: str) -> Texture needs { Backend } {
+    let image = load_image(file_name)
+    if image.data.is_empty() { return empty_texture() }
+    upload_texture(image)
+}
+
+/// Upload without taking ownership of the source pixels.
+pub fn load_texture_from_image(image: Image) -> OwnedTexture needs { Backend } {
+    OwnedTexture { texture: upload_texture(image) }
+}
+
+priv fn upload_texture(image: Image) -> Texture needs { Backend } {
+    let id: u32 = if is_image_valid(image) {
+        rl_load_texture(image.data, image.width, image.height, image.format, image.mipmaps)
+    } else { 0 }
+    Texture { id, width: image.width, height: image.height, mipmaps: image.mipmaps, format: image.format }
+}
+
+pub fn is_texture_valid(texture: Texture) -> bool {
+    texture.id > 0 && texture.width > 0 && texture.height > 0 && texture.format > 0 && texture.mipmaps > 0
+}
+
+pub fn unload_texture(move owner: OwnedTexture) needs { Backend } {
+    release_texture(take_texture(move owner))
+}
+
+priv fn release_texture(texture: Texture) needs { Backend } {
+    if texture.id > 0 { rl_unload_texture(texture.id) }
+}
+
+pub fn load_render_texture(width: i32, height: i32) -> RenderTexture needs { Backend } {
+    load_render_texture_ex(width, height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+}
+
+/// Attach a color texture and a 24-bit depth renderbuffer to a framebuffer.
+pub fn load_render_texture_ex(width: i32, height: i32, format: i32) -> RenderTexture needs { Backend } {
+    if pixel_bytes(format) == 0 || get_pixel_data_size(width, height, format) == 0 { return empty_render_texture() }
+    let id = rl_load_framebuffer()
+    if id == 0 { return empty_render_texture() }
+    rl_enable_framebuffer(id)
+    let texture = Texture {
+        id: rl_load_texture([], width, height, format, 1)
+        width, height, format, mipmaps: 1
+    }
+    let depth = Texture { id: rl_load_texture_depth(width, height, true), width, height, format: 19, mipmaps: 1 }
+    rl_framebuffer_attach(id, texture.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0)
+    rl_framebuffer_attach(id, depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0)
+    let complete = rl_framebuffer_complete(id)
+    rl_disable_framebuffer()
+    let target = RenderTexture { id, texture, depth }
+    if !complete || !is_render_texture_valid(target) {
+        unload_render_texture(move target)
+        return empty_render_texture()
+    }
+    target
+}
+
+pub fn is_render_texture_valid(target: RenderTexture) -> bool {
+    target.id > 0 && is_texture_valid(target.depth) && is_texture_valid(target.texture)
+}
+
+pub fn unload_render_texture(move target: RenderTexture) needs { Backend } {
+    let RenderTexture { id, texture, .. } = move target
+    if id == 0 { return }
+    release_texture(texture)
+    // rlgl releases the attached depth buffer together with its framebuffer.
+    rl_unload_framebuffer(id)
+}
+
+/// Supply all pixels in the texture's storage format.
+pub fn update_texture(texture: Texture, pixels: [u8]) needs { Backend } {
+    if !is_texture_valid(texture) { return }
+    rl_update_texture(texture.id, 0, 0, texture.width, texture.height, texture.format, pixels)
+}
+
+/// Pixels are tightly packed for the region and have the texture's storage format.
+pub fn update_texture_rec(texture: Texture, rec: Rectangle, pixels: [u8]) needs { Backend } {
+    let x = rec.x.to_i32_sat()
+    let y = rec.y.to_i32_sat()
+    let w = rec.width.to_i32_sat()
+    let h = rec.height.to_i32_sat()
+    if !is_texture_valid(texture) || x < 0 || y < 0 || w <= 0 || h <= 0 { return }
+    if x > texture.width - w || y > texture.height - h { return }
+    rl_update_texture(texture.id, x, y, w, h, texture.format, pixels)
+}
+
+pub fn gen_texture_mipmaps(mut owner: OwnedTexture) needs { Backend } {
+    let texture = owner.texture
+    if !is_texture_valid(texture) { return }
+    let levels = texture.mipmaps
+    rl_gen_texture_mipmaps(texture.id, texture.width, texture.height, texture.format, mut levels)
+    owner.texture.mipmaps = levels
+}
+
+pub fn set_texture_filter(texture: Texture, filter: i32) needs { Backend } {
+    let mip = texture.mipmaps > 1
+    let min_filter = RL_TEXTURE_FILTER_LINEAR
+    let mag_filter = RL_TEXTURE_FILTER_LINEAR
+    if filter == TEXTURE_FILTER_POINT {
+        min_filter = if mip { RL_TEXTURE_FILTER_MIP_NEAREST } else { RL_TEXTURE_FILTER_NEAREST }
+        mag_filter = RL_TEXTURE_FILTER_NEAREST
+    } else if filter == TEXTURE_FILTER_BILINEAR {
+        if mip { min_filter = RL_TEXTURE_FILTER_LINEAR_MIP_NEAREST }
+    } else if filter == TEXTURE_FILTER_TRILINEAR {
+        if mip { min_filter = RL_TEXTURE_FILTER_MIP_LINEAR }
+    } else {
+        if filter == TEXTURE_FILTER_ANISOTROPIC_4X { rl_texture_parameters(texture.id, RL_TEXTURE_FILTER_ANISOTROPIC, 4) }
+        if filter == TEXTURE_FILTER_ANISOTROPIC_8X { rl_texture_parameters(texture.id, RL_TEXTURE_FILTER_ANISOTROPIC, 8) }
+        if filter == TEXTURE_FILTER_ANISOTROPIC_16X { rl_texture_parameters(texture.id, RL_TEXTURE_FILTER_ANISOTROPIC, 16) }
+        return
+    }
+    rl_texture_parameters(texture.id, RL_TEXTURE_MIN_FILTER, min_filter)
+    rl_texture_parameters(texture.id, RL_TEXTURE_MAG_FILTER, mag_filter)
+}
+
+pub fn set_texture_wrap(texture: Texture, wrap: i32) needs { Backend } {
+    let mode = if wrap == TEXTURE_WRAP_REPEAT { RL_TEXTURE_WRAP_REPEAT }
+        else if wrap == TEXTURE_WRAP_CLAMP { RL_TEXTURE_WRAP_CLAMP }
+        else if wrap == TEXTURE_WRAP_MIRROR_REPEAT { RL_TEXTURE_WRAP_MIRROR_REPEAT }
+        else if wrap == TEXTURE_WRAP_MIRROR_CLAMP { RL_TEXTURE_WRAP_MIRROR_CLAMP }
+        else { return }
+    rl_texture_parameters(texture.id, RL_TEXTURE_WRAP_S, mode)
+    rl_texture_parameters(texture.id, RL_TEXTURE_WRAP_T, mode)
+}

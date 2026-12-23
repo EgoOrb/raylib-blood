@@ -1,0 +1,74 @@
+namespace raylib
+
+test "packed colors use RGBA byte order and keep the sign bit" {
+    let c = get_color(0xfedcba98)
+    assert c.r == 254 && c.g == 220 && c.b == 186 && c.a == 152
+    assert color_to_int(c).to_u32() == 0xfedcba98
+    assert color_to_int(WHITE) == -1
+    assert color_is_equal(c, color_from_normalized(color_normalize(c)))
+}
+
+test "HSV round trip and grayscale" {
+    assert color_to_hsv(BLACK).y == 0.0
+    assert color_to_hsv(WHITE).x == 0.0
+    assert color_to_hsv(get_color(0xff00ffff)).x == 300.0
+    for i in 0..256 {
+        let c = Color { r: i.to_u8(), g: 124, b: 210, a: 255 }
+        let h = color_to_hsv(c)
+        assert color_is_equal(c, color_from_hsv(h.x, h.y, h.z))
+    }
+}
+
+test "color corrections saturate while preserving alpha" {
+    let c = get_color(0x80402080)
+    assert color_is_equal(color_tint(c, c), get_color(0x40100440))
+    assert color_is_equal(color_brightness(c, -0.5), get_color(0x40201080))
+    assert color_is_equal(color_brightness(c, 9.0), get_color(0xffffff80))
+    assert color_is_equal(color_contrast(c, -1.0), get_color(0x7f7f7f80))
+    assert color_alpha(c, -1.0).a == 0
+    assert fade(c, 0.5).a == 127
+    assert color_is_equal(color_lerp(BLACK, WHITE, 0.5), get_color(0x7f7f7fff))
+}
+
+test "integer alpha compositing uses 256 as divisor" {
+    let c = get_color(0xff000080)
+    assert color_is_equal(color_alpha_blend(BLACK, c, WHITE), get_color(0x810000ff))
+    assert color_is_equal(color_alpha_blend(c, BLANK, WHITE), c)
+    assert color_is_equal(color_alpha_blend(c, WHITE, WHITE), WHITE)
+}
+
+test "pixel storage rounds compressed blocks and rejects huge images" {
+    assert get_pixel_data_size(3, 5, PIXELFORMAT_COMPRESSED_DXT1_RGB) == 16
+    assert get_pixel_data_size(5, 6, PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA) == 64
+    assert get_pixel_data_size(8, 8, PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA) == 16
+    assert get_pixel_data_size(1, 1, PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA) == 16
+    assert get_pixel_data_size(9, 3, PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA) == 32
+    assert get_pixel_data_size(3, 1, PIXELFORMAT_COMPRESSED_PVRT_RGBA) == 32
+    assert get_pixel_data_size(16, 2, PIXELFORMAT_COMPRESSED_PVRT_RGB) == 64
+    assert get_pixel_data_size(3, 5, PIXELFORMAT_UNCOMPRESSED_R16G16B16) == 90
+    assert get_pixel_data_size(2147483647, 2147483647, PIXELFORMAT_UNCOMPRESSED_R32G32B32A32) == 0
+    assert get_pixel_data_size(0, 8, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE) == 0
+    assert get_pixel_data_size(1, 1, 999) == 0
+}
+
+test "all thirteen uncompressed formats round trip opaque white" {
+    let data: [u8; 16] = [0; 16]
+    for i in 1..14 {
+        let format = i.to_i32()
+        set_pixel_color(mut data, WHITE, format)
+        assert color_is_equal(get_pixel_color(data, format), WHITE)
+    }
+    set_pixel_color(mut data, get_color(0x80808032), PIXELFORMAT_UNCOMPRESSED_R5G5B5A1)
+    let c = get_pixel_color(data, PIXELFORMAT_UNCOMPRESSED_R5G5B5A1)
+    assert c.r == 131 && c.a == 0
+}
+
+test "packed pixels reject partial storage and accept unaligned slices" {
+    let bytes: [u8; 5] = [42, 0, 0, 0, 0]
+    set_pixel_color(mut bytes[1..4], WHITE, PIXELFORMAT_UNCOMPRESSED_R32)
+    assert color_is_equal(get_pixel_color(bytes[1..4], PIXELFORMAT_UNCOMPRESSED_R32), BLANK)
+    assert bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0
+    set_pixel_color(mut bytes[1..], WHITE, PIXELFORMAT_UNCOMPRESSED_R32)
+    assert bytes[0] == 42 && bytes[3] == 128 && bytes[4] == 63
+    assert color_is_equal(get_pixel_color(bytes[1..], PIXELFORMAT_UNCOMPRESSED_R32), WHITE)
+}

@@ -1,0 +1,241 @@
+// Adapted from raylib's rtextures.c. See LICENSE.
+namespace raylib
+
+// Commit only after the replacement allocation and all sampling have succeeded.
+// Geometry changes produce a single base level. Never advertise discarded mip levels.
+priv fn replace_image(mut image: Image, move next: Image) {
+    if !next.data.is_empty() {
+        image = next
+    }
+}
+
+pub fn image_crop(mut image: Image, crop: Rectangle) {
+    if !has_pixels(image) { return }
+    let left = crop.x.floor()
+    let top = crop.y.floor()
+    let x = std.f32.max(left, 0.0)
+    let y = std.f32.max(top, 0.0)
+    let w = std.f32.min(image.width.to_f32(), left + crop.width.floor()) - x
+    let h = std.f32.min(image.height.to_f32(), top + crop.height.floor()) - y
+    if w < 1.0 || h < 1.0 { return }
+    let next = image_from_image(image, Rectangle { x, y, width: w, height: h })
+    replace_image(mut image, move next)
+}
+
+/// Generate successive mip levels from the previous level using raylib's resize filter.
+pub fn image_mipmaps(mut image: Image) needs { Backend } {
+    if !has_pixels(image) { return }
+    let count: i32 = 1
+    let side = std.num.max(image.width, image.height)
+    while side > 1 {
+        side /= 2
+        count += 1
+    }
+    if image.mipmaps >= count { return }
+    let size = mip_bytes(image.width, image.height, image.format, count)
+    if size == 0 { return }
+    let pixels = Vec.zeroed_u8(size.to_u64())
+    let temp = image_from_image(image, image_rect(0, 0, image.width, image.height))
+    if temp.data.is_empty() { return }
+    let offset = get_pixel_data_size(image.width, image.height, image.format)
+    pixels.copy_from_slice(0, image.data, 0, offset.to_u64())
+    for _ in 1..count {
+        let w = std.num.max(temp.width/2, 1)
+        let h = std.num.max(temp.height/2, 1)
+        image_resize(mut temp, w, h)
+        if temp.data.is_empty() || temp.width != w || temp.height != h || temp.format != image.format {
+            return
+        }
+        let bytes = get_pixel_data_size(w, h, temp.format)
+        pixels.copy_from_slice(offset.to_u64(), temp.data, 0, bytes.to_u64())
+        offset += bytes
+    }
+    image.data = pixels
+    image.mipmaps = count
+}
+
+pub fn image_format(mut image: Image, new_format: i32) needs { Backend } {
+    if !has_pixels(image) || image.format == new_format || pixel_bytes(new_format) == 0 { return }
+    let out = allocate_image(image.width, image.height, new_format)
+    if out.data.is_empty() { return }
+    let single = new_format == PIXELFORMAT_UNCOMPRESSED_R16 || new_format == PIXELFORMAT_UNCOMPRESSED_R32
+    for i in 0..(image.width*image.height) {
+        let c = unpack_pixel(pixel_at(image, i), image.format)
+        if single { c.x = gray_value(c) }
+        pack_pixel(mut pixel_at_mut(mut out, i), new_format, c)
+    }
+    let regenerate = image.mipmaps > 1
+    replace_image(mut image, move out)
+    if regenerate { image_mipmaps(mut image) }
+}
+
+pub fn image_resize_nn(mut image: Image, new_width: i32, new_height: i32) needs { Backend } {
+    if !has_pixels(image) || new_width <= 0 || new_height <= 0 { return }
+    let out = allocate_image(new_width, new_height, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    if out.data.is_empty() { return }
+    let dx = ((image.width.to_i64() << 16)/new_width.to_i64()) + 1
+    let dy = ((image.height.to_i64() << 16)/new_height.to_i64()) + 1
+    for y in 0..new_height {
+        let sy = std.num.min(((y.to_i64()*dy) >> 16).to_i32(), image.height - 1)
+        for x in 0..new_width {
+            let sx = std.num.min(((x.to_i64()*dx) >> 16).to_i32(), image.width - 1)
+            write_color(mut out, y*new_width + x, read_color(image, sy*image.width + sx))
+        }
+    }
+    image_format(mut out, image.format)
+    replace_image(mut image, move out)
+}
+
+priv fn repeat_first_pixel(mut image: Image) {
+    let count = image.width*image.height
+    let bpp = pixel_bytes(image.format)
+    let n: i32 = 1
+    while n < count {
+        let chunk = std.num.min(n, count - n)
+        image.data.copy_within((n*bpp).to_u64(), 0, (chunk*bpp).to_u64())
+        n += chunk
+    }
+}
+
+pub fn image_resize_canvas(mut image: Image, new_width: i32, new_height: i32, offset_x: i32, offset_y: i32, fill: Color) {
+    if !has_pixels(image) || (new_width == image.width && new_height == image.height) { return }
+    let out = allocate_image(new_width, new_height, image.format)
+    if out.data.is_empty() { return }
+    write_color(mut out, 0, fill)
+    repeat_first_pixel(mut out)
+    if offset_x > -image.width && offset_y > -image.height && offset_x < new_width && offset_y < new_height {
+        let sx = std.num.max(-offset_x, 0)
+        let sy = std.num.max(-offset_y, 0)
+        let dx = std.num.max(offset_x, 0)
+        let dy = std.num.max(offset_y, 0)
+        let bpp = pixel_bytes(image.format)
+        let stride = std.num.min(image.width - sx, new_width - dx)*bpp
+        let rows = std.num.min(image.height - sy, new_height - dy)
+        for y in 0..rows {
+            let src = ((y + sy)*image.width + sx)*bpp
+            let dst = ((y + dy)*new_width + dx)*bpp
+            out.data.copy_from_slice(dst.to_u64(), image.data, src.to_u64(), stride.to_u64())
+        }
+    }
+    replace_image(mut image, move out)
+}
+
+priv fn next_image_power(value: i32) -> i32 {
+    let side: i32 = 1
+    if value > 1073741824 { return 0 }
+    while side < value { side *= 2 }
+    side
+}
+
+pub fn image_to_pot(mut image: Image, fill: Color) {
+    let w = next_image_power(image.width)
+    let h = next_image_power(image.height)
+    image_resize_canvas(mut image, w, h, 0, 0, fill)
+}
+
+// Reorder whole pixels, preserving every bit of packed and floating-point formats.
+priv fn reorder_image(mut image: Image, w: i32, h: i32, source: (i32, i32) -> i32) {
+    if !has_pixels(image) { return }
+    let out = allocate_image(w, h, image.format)
+    if out.data.is_empty() { return }
+    let bpp = pixel_bytes(image.format)
+    for y in 0..h {
+        for x in 0..w {
+            out.data.copy_from_slice(((y*w + x)*bpp).to_u64(), image.data, (source(x, y)*bpp).to_u64(), bpp.to_u64())
+        }
+    }
+    replace_image(mut image, move out)
+}
+
+pub fn image_flip_vertical(mut image: Image) {
+    let w = image.width
+    let h = image.height
+    reorder_image(mut image, w, h) { x, y => (h - 1 - y)*w + x }
+}
+
+pub fn image_flip_horizontal(mut image: Image) {
+    let w = image.width
+    let h = image.height
+    reorder_image(mut image, w, h) { x, y => y*w + (w - 1 - x) }
+}
+
+pub fn image_rotate_cw(mut image: Image) {
+    let w = image.width
+    let h = image.height
+    reorder_image(mut image, h, w) { x, y => (h - 1 - x)*w + y }
+}
+
+pub fn image_rotate_ccw(mut image: Image) {
+    let w = image.width
+    let h = image.height
+    reorder_image(mut image, h, w) { x, y => x*w + (w - 1 - y) }
+}
+
+priv fn sample_rotated(image: Image, mut dst: [u8], sx: f32, sy: f32) {
+    let size = pixel_bytes(image.format).to_u64()
+    if sx < -0.5 || sy < -0.5 || sx >= image.width.to_f32() - 0.5 || sy >= image.height.to_f32() - 0.5 {
+        for i in 0..size { dst[i] = 0 }
+        return
+    }
+    let x = std.f32.max(0.0, sx)
+    let y = std.f32.max(0.0, sy)
+    let x1 = x.to_i32()
+    let y1 = y.to_i32()
+    let x2 = std.num.min(x1 + 1, image.width - 1)
+    let y2 = std.num.min(y1 + 1, image.height - 1)
+    let a = pixel_at(image, y1*image.width + x1)
+    let b = pixel_at(image, y1*image.width + x2)
+    let c = pixel_at(image, y2*image.width + x1)
+    let d = pixel_at(image, y2*image.width + x2)
+    let u = x - x1.to_f32()
+    let v = y - y1.to_f32()
+    for i in 0..size {
+        let f = a[i].to_f32()*(1.0 - u)*(1.0 - v) + b[i].to_f32()*u*(1.0 - v) +
+            c[i].to_f32()*(1.0 - u)*v + d[i].to_f32()*u*v
+        dst[i] = (f + 0.5).to_u8()
+    }
+}
+
+pub fn image_rotate(mut image: Image, degrees: i32) {
+    if !has_pixels(image) { return }
+    let rad = degrees.to_f32()*std.f32.PI/180.0
+    let s = std.f32.sin(rad)
+    let c = std.f32.cos(rad)
+    let w = image.width.to_f32()
+    let h = image.height.to_f32()
+    let width = ((w*c).abs() + (h*s).abs()).to_i32_sat()
+    let height = ((h*c).abs() + (w*s).abs()).to_i32_sat()
+    let out = allocate_image(width, height, image.format)
+    if out.data.is_empty() { return }
+    for y in 0..height {
+        let dy = y.to_f32() + 0.5 - height.to_f32()/2.0
+        for x in 0..width {
+            let dx = x.to_f32() + 0.5 - width.to_f32()/2.0
+            let sx = (dx*c + dy*s) + w/2.0 - 0.5
+            let sy = (dy*c - dx*s) + h/2.0 - 0.5
+            sample_rotated(image, mut pixel_at_mut(mut out, y*width + x), sx, sy)
+        }
+    }
+    replace_image(mut image, move out)
+}
+
+/// Bicubic resize using stb's Catmull-Rom upsampling and Mitchell downsampling.
+pub fn image_resize(mut image: Image, new_width: i32, new_height: i32) needs { Backend } {
+    if !has_pixels(image) || get_pixel_data_size(new_width, new_height, image.format) == 0 { return }
+    let direct = image.format == PIXELFORMAT_UNCOMPRESSED_GRAYSCALE || image.format == PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA ||
+        image.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8 || image.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+    let format = if direct { image.format } else { PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 }
+    let out = allocate_image(new_width, new_height, format)
+    if out.data.is_empty() { return }
+    let converted = if direct { empty_image() } else {
+        let pixels = allocate_image(image.width, image.height, format)
+        if pixels.data.is_empty() { return }
+        for i in 0..(image.width*image.height) { write_color(mut pixels, i, read_color(image, i)) }
+        pixels
+    }
+    let input = if direct { image_bytes(image) } else { image_bytes(converted) }
+    if !Backend.resize_pixels(input, image.width, image.height, mut image_bytes_mut(mut out),
+            new_width, new_height, pixel_bytes(format)) { return }
+    if !direct { image_format(mut out, image.format) }
+    replace_image(mut image, move out)
+}

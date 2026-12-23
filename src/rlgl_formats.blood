@@ -1,0 +1,115 @@
+// Adapted from raylib's rlgl.h for the OpenGL 3.3 desktop backend. See LICENSE.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct GlTextureCaps {
+    anisotropy: f32
+    ready: bool
+    npot: bool
+    depth: bool
+    mirror: bool
+    fp16: bool
+    fp32: bool
+    dxt: bool
+    etc1: bool
+    etc2: bool
+    pvrt: bool
+    astc: bool
+}
+
+@repr(C) @derive(Copy)
+priv struct GlPixels {
+    internal: u32
+    format: u32
+    kind: u32
+}
+
+pub fn rl_get_pixel_data_size(width: i32, height: i32, format: i32) -> i32 {
+    get_pixel_data_size(width, height, format)
+}
+
+pub fn rl_get_pixel_format_name(format: u32) -> str {
+    match format {
+        1 => "GRAYSCALE"
+        2 => "GRAY_ALPHA"
+        3 => "R5G6B5"
+        4 => "R8G8B8"
+        5 => "R5G5B5A1"
+        6 => "R4G4B4A4"
+        7 => "R8G8B8A8"
+        8 => "R32"
+        9 => "R32G32B32"
+        10 => "R32G32B32A32"
+        11 => "R16"
+        12 => "R16G16B16"
+        13 => "R16G16B16A16"
+        14 => "DXT1_RGB"
+        15 => "DXT1_RGBA"
+        16 => "DXT3_RGBA"
+        17 => "DXT5_RGBA"
+        18 => "ETC1_RGB"
+        19 => "ETC2_RGB"
+        20 => "ETC2_RGBA"
+        21 => "PVRT_RGB"
+        22 => "PVRT_RGBA"
+        23 => "ASTC_4x4_RGBA"
+        24 => "ASTC_8x8_RGBA"
+        _ => "UNKNOWN"
+    }
+}
+
+priv fn gl_pixels(internal: u32, format: u32, kind: u32) -> GlPixels {
+    GlPixels { internal, format, kind }
+}
+
+priv const GL_RED: u32 = 0x1903
+priv const GL_GREEN: u32 = 0x1904
+priv const GL_RG: u32 = 0x8227
+priv const GL_RGB: u32 = 0x1907
+priv const GL_RGBA: u32 = 0x1908
+priv const GL_HALF_FLOAT: u32 = 0x140b
+
+// Map the raylib pixel layout to GPU storage, upload channels and element type.
+// Compressed formats are uploaded as blocks and only need a storage token.
+priv fn gl_pixel_layout(format: i32, caps: GlTextureCaps) -> GlPixels {
+    let byte = RL_UNSIGNED_BYTE.to_u32()
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE { return gl_pixels(0x8229, GL_RED, byte) }
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA { return gl_pixels(0x822b, GL_RG, byte) }
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_R5G6B5 { return gl_pixels(0x8d62, GL_RGB, 0x8363) }
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8 { return gl_pixels(0x8051, GL_RGB, byte) }
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 { return gl_pixels(0x8057, GL_RGBA, 0x8034) }
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 { return gl_pixels(0x8056, GL_RGBA, 0x8033) }
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 { return gl_pixels(0x8058, GL_RGBA, byte) }
+    if caps.fp32 {
+        if format == RL_PIXELFORMAT_UNCOMPRESSED_R32 { return gl_pixels(0x822e, GL_RED, RL_FLOAT.to_u32()) }
+        if format == RL_PIXELFORMAT_UNCOMPRESSED_R32G32B32 { return gl_pixels(0x8815, GL_RGB, RL_FLOAT.to_u32()) }
+        if format == RL_PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 { return gl_pixels(0x8814, GL_RGBA, RL_FLOAT.to_u32()) }
+    }
+    if caps.fp16 {
+        if format == RL_PIXELFORMAT_UNCOMPRESSED_R16 { return gl_pixels(0x822d, GL_RED, GL_HALF_FLOAT) }
+        if format == RL_PIXELFORMAT_UNCOMPRESSED_R16G16B16 { return gl_pixels(0x881b, GL_RGB, GL_HALF_FLOAT) }
+        if format == RL_PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 { return gl_pixels(0x881a, GL_RGBA, GL_HALF_FLOAT) }
+    }
+    if caps.dxt {
+        if format == RL_PIXELFORMAT_COMPRESSED_DXT1_RGB { return gl_pixels(0x83f0, 0, 0) }
+        if format == RL_PIXELFORMAT_COMPRESSED_DXT1_RGBA { return gl_pixels(0x83f1, 0, 0) }
+        if format == RL_PIXELFORMAT_COMPRESSED_DXT3_RGBA { return gl_pixels(0x83f2, 0, 0) }
+        if format == RL_PIXELFORMAT_COMPRESSED_DXT5_RGBA { return gl_pixels(0x83f3, 0, 0) }
+    }
+    if caps.etc1 && format == RL_PIXELFORMAT_COMPRESSED_ETC1_RGB { return gl_pixels(0x8d64, 0, 0) }
+    if caps.etc2 && format == RL_PIXELFORMAT_COMPRESSED_ETC2_RGB { return gl_pixels(0x9274, 0, 0) }
+    if caps.etc2 && format == RL_PIXELFORMAT_COMPRESSED_ETC2_EAC_RGBA { return gl_pixels(0x9278, 0, 0) }
+    if caps.pvrt && format == RL_PIXELFORMAT_COMPRESSED_PVRT_RGB { return gl_pixels(0x8c00, 0, 0) }
+    if caps.pvrt && format == RL_PIXELFORMAT_COMPRESSED_PVRT_RGBA { return gl_pixels(0x8c02, 0, 0) }
+    if caps.astc && format == RL_PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA { return gl_pixels(0x93b0, 0, 0) }
+    if caps.astc && format == RL_PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA { return gl_pixels(0x93b7, 0, 0) }
+    gl_pixels(0, 0, 0)
+}
+
+pub fn rl_get_gl_texture_formats(format: i32, mut gl_internal_format: u32,
+                                  mut gl_format: u32, mut gl_type: u32) needs { Backend } {
+    let layout = gl_pixel_layout(format, Backend.gl_texture_caps())
+    gl_internal_format = layout.internal
+    gl_format = layout.format
+    gl_type = layout.kind
+}

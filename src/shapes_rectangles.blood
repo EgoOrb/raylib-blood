@@ -1,0 +1,220 @@
+// Adapted from raylib's rshapes.c. See LICENSE for the original notice.
+namespace raylib
+
+pub fn draw_rectangle(x: i32, y: i32, width: i32, height: i32, color: Color) needs { Backend } {
+    draw_rectangle_rec(shape_irect(x, y, width, height), color)
+}
+
+pub fn draw_rectangle_v(position: Vector2, size: Vector2, color: Color) needs { Backend } {
+    draw_rectangle_rec(shape_rect(position.x, position.y, size.x, size.y), color)
+}
+
+pub fn draw_rectangle_rec(rec: Rectangle, color: Color) needs { Backend } {
+    draw_rectangle_pro(rec, shape_point(0.0, 0.0), 0.0, color)
+}
+
+priv fn shape_rotate_at(rec: Rectangle, x: f32, y: f32, sin: f32, cos: f32) -> Vector2 {
+    shape_point(rec.x + x*cos - y*sin, rec.y + x*sin + y*cos)
+}
+
+pub fn draw_rectangle_pro(rec: Rectangle, origin: Vector2, rotation: f32, color: Color) needs { Backend } {
+    let uv = shape_begin()
+    rl_normal3f(0.0, 0.0, 1.0)
+    shape_color(color)
+    shape_rectangle_quad(uv, rec, origin, rotation)
+    shape_end()
+}
+
+priv fn shape_rectangle_quad(uv: ShapeUV, rec: Rectangle, origin: Vector2, rotation: f32) needs { Backend } {
+    if rotation == 0.0 {
+        let x = rec.x - origin.x
+        let y = rec.y - origin.y
+        shape_quad(uv, shape_point(x, y), shape_point(x, y + rec.height),
+            shape_point(x + rec.width, y + rec.height), shape_point(x + rec.width, y))
+    } else {
+        let sc = (rotation*DEG2RAD).sin_cos()
+        let x = -origin.x
+        let y = -origin.y
+        shape_quad(uv, shape_rotate_at(rec, x, y, sc.0, sc.1),
+            shape_rotate_at(rec, x, y + rec.height, sc.0, sc.1),
+            shape_rotate_at(rec, x + rec.width, y + rec.height, sc.0, sc.1),
+            shape_rotate_at(rec, x + rec.width, y, sc.0, sc.1))
+    }
+}
+
+pub fn draw_rectangle_gradient_v(x: i32, y: i32, width: i32, height: i32, top: Color, bottom: Color) needs { Backend } {
+    draw_rectangle_gradient_ex(shape_irect(x, y, width, height), top, bottom, bottom, top)
+}
+
+pub fn draw_rectangle_gradient_h(x: i32, y: i32, width: i32, height: i32, left: Color, right: Color) needs { Backend } {
+    draw_rectangle_gradient_ex(shape_irect(x, y, width, height), left, left, right, right)
+}
+
+pub fn draw_rectangle_gradient_ex(rec: Rectangle, a: Color, b: Color, c: Color, d: Color) needs { Backend } {
+    let right = rec.x + rec.width
+    let bottom = rec.y + rec.height
+    shape_gradient(shape_point(rec.x, rec.y), shape_point(rec.x, bottom),
+        shape_point(right, bottom), shape_point(right, rec.y), a, b, c, d)
+}
+
+// Convert the half-pixel inset to world coordinates under the current model-view
+// and transform. The larger component on each axis follows the diamond-exit rule.
+priv fn shape_line_offset() -> Vector2 needs { Backend } {
+    let t = rl_get_matrix_transform()
+    let m = rl_get_matrix_modelview()
+    let ax = m.m0*t.m0 + m.m4*t.m1
+    let ay = m.m1*t.m0 + m.m5*t.m1
+    let bx = m.m0*t.m4 + m.m4*t.m5
+    let by = m.m1*t.m4 + m.m5*t.m5
+    let det = (ax*by - ay*bx).abs()
+    if det == 0.0 { return shape_point(0.0, 0.0) }
+    let inv = 0.5/det
+    shape_point(bx.abs().max(by.abs())*inv, ax.abs().max(ay.abs())*inv)
+}
+
+pub fn draw_rectangle_lines(x: i32, y: i32, width: i32, height: i32, color: Color) needs { Backend } {
+    let off = shape_line_offset()
+    let left = x.to_f32() + off.x
+    let top = y.to_f32() + off.y
+    let right = x.to_f32() + width.to_f32() - off.x
+    let bottom = y.to_f32() + height.to_f32() - off.y
+    let a = shape_point(left, top)
+    draw_line_strip([a, shape_point(right, top), shape_point(right, bottom), shape_point(left, bottom), a], color)
+}
+
+priv fn shape_inset(rec: Rectangle, margin: f32) -> Rectangle {
+    shape_rect(rec.x + margin, rec.y + margin, rec.width - margin*2.0, rec.height - margin*2.0)
+}
+
+/// Positive thickness grows inward. Negative thickness grows outward.
+pub fn draw_rectangle_lines_ex(rec: Rectangle, thick: f32, color: Color) needs { Backend } {
+    let t = thick.min(rec.width.min(rec.height)*0.5)
+    let outer = if t < 0.0 { shape_inset(rec, t) } else { rec }
+    let inset = t.abs()
+    let bar_height = outer.height - 2.0*inset
+    draw_rectangle_rec(shape_rect(outer.x, outer.y, outer.width, inset), color)
+    draw_rectangle_rec(shape_rect(outer.x, outer.y - inset + outer.height, outer.width, inset), color)
+    draw_rectangle_rec(shape_rect(outer.x, outer.y + inset, inset, bar_height), color)
+    draw_rectangle_rec(shape_rect(outer.x - inset + outer.width, outer.y + inset, inset, bar_height), color)
+}
+
+// Corner centers in clockwise order. The straight edges are tangent to
+// these circles, so their endpoints use the same inset coordinates.
+@derive(Copy)
+priv struct ShapeRound {
+    centers: [Vector2; 4]
+    edges: [Vector2; 8]
+    count: u64
+}
+
+priv const CORNER_ANGLES: [f32; 4] = [180.0, 270.0, 0.0, 90.0]
+
+priv fn shape_round(rec: Rectangle, radius: f32, segments: i32, offset: Vector2) -> ShapeRound {
+    let count = if segments < 1 { shape_auto_segments(radius, 90.0, 4) } else { segments }
+    let left = rec.x + offset.x
+    let top = rec.y + offset.y
+    let right = rec.x + rec.width - offset.x
+    let bottom = rec.y + rec.height - offset.y
+    let x0 = rec.x + radius + offset.x
+    let x1 = rec.x + rec.width - radius - offset.x
+    let y0 = rec.y + radius + offset.y
+    let y1 = rec.y + rec.height - radius - offset.y
+    ShapeRound {
+        count: count.to_u64()
+        centers: [shape_point(x0, y0), shape_point(x1, y0), shape_point(x1, y1), shape_point(x0, y1)]
+        edges: [shape_point(x0, top), shape_point(x1, top), shape_point(right, y0), shape_point(right, y1),
+                shape_point(x1, bottom), shape_point(x0, bottom), shape_point(left, y1), shape_point(left, y0)]
+    }
+}
+
+pub fn draw_rectangle_rounded(rec: Rectangle, roundness: f32, segments: i32, color: Color) needs { Backend } {
+    if roundness <= 0.0 {
+        draw_rectangle_rec(rec, color)
+        return
+    }
+    let r = rec.width.min(rec.height)*roundness.min(1.0)*0.5
+    if r <= 0.0 { return }
+    let rounded = shape_round(rec, r, segments, shape_point(0.0, 0.0))
+    let uv = shape_begin()
+    shape_color(color)
+    let step = 90.0/rounded.count.to_f32()
+    for i in 0..4 {
+        let start = CORNER_ANGLES[i]
+        let arc = ShapeArc { start, end: start + 90.0, step, count: rounded.count, full: false }
+        shape_sector(uv, rounded.centers[i], r, arc)
+    }
+    let e = rounded.edges
+    let c = rounded.centers
+    shape_quad(uv, e[0], c[0], c[1], e[1])
+    shape_quad(uv, e[2], c[1], c[2], e[3])
+    shape_quad(uv, c[3], e[5], e[4], c[2])
+    shape_quad(uv, e[7], e[6], c[3], c[0])
+    shape_quad(uv, c[0], c[3], c[2], c[1])
+    shape_end()
+}
+
+pub fn draw_rectangle_rounded_lines(rec: Rectangle, roundness: f32, segments: i32, color: Color) needs { Backend } {
+    if roundness <= 0.0 {
+        draw_rectangle_lines(rec.x.to_i32_sat(), rec.y.to_i32_sat(), rec.width.to_i32_sat(), rec.height.to_i32_sat(), color)
+        return
+    }
+    let r = rec.width.min(rec.height)*roundness.min(1.0)*0.5
+    if r <= 0.0 { return }
+    let rounded = shape_round(rec, r, segments, shape_line_offset())
+    let step = 90.0/rounded.count.to_f32()
+    rl_begin(RL_LINES)
+    shape_color(color)
+    for i in 0..4 {
+        let angle = CORNER_ANGLES[i]
+        for j in 0..rounded.count {
+            shape_vertex(shape_arc_point(rounded.centers[i], r, angle))
+            angle += step
+            shape_vertex(shape_arc_point(rounded.centers[i], r, angle))
+        }
+    }
+    for p in rounded.edges { shape_vertex(p) }
+    rl_end()
+}
+
+pub fn draw_rectangle_rounded_lines_ex(rec: Rectangle, roundness: f32, segments: i32,
+                                       thick: f32, color: Color) needs { Backend } {
+    if roundness <= 0.0 {
+        draw_rectangle_lines_ex(rec, thick, color)
+        return
+    }
+    let r = rec.width.min(rec.height)*roundness.min(1.0)*0.5
+    if r <= 0.0 { return }
+    if thick >= r {
+        draw_rectangle_lines_ex(shape_inset(rec, r), thick - r, color)
+    }
+    let bounds = shape_inset(rec, thick.min(0.0))
+    let outer = r - thick.min(0.0)
+    let inner = (r - thick.max(0.0)).max(0.0)
+    let width = thick.min(r).abs()
+    let count = if segments < 1 { shape_auto_segments(r, 90.0, 4) } else { segments }
+    let rounded = shape_round(bounds, outer, count, shape_point(0.0, 0.0))
+    let step = 90.0/rounded.count.to_f32()
+    let uv = shape_begin()
+    shape_color(color)
+    for i in 0..4 {
+        let angle = CORNER_ANGLES[i]
+        let c = rounded.centers[i]
+        for j in 0..rounded.count {
+            shape_top_left(uv, shape_arc_point(c, inner, angle))
+            shape_top_right(uv, shape_arc_point(c, inner, angle + step))
+            shape_bottom_right(uv, shape_arc_point(c, outer, angle + step))
+            shape_bottom_left(uv, shape_arc_point(c, outer, angle))
+            angle += step
+        }
+    }
+    let e = rounded.edges
+    let top = bounds.y + width
+    let bottom = bounds.y + bounds.height - width
+    let right = bounds.x + bounds.width - width
+    let left = bounds.x + width
+    shape_quad(uv, e[0], shape_point(e[0].x, top), shape_point(e[1].x, top), e[1])
+    shape_quad(uv, e[2], shape_point(right, e[2].y), shape_point(right, e[3].y), e[3])
+    shape_quad(uv, shape_point(e[5].x, bottom), e[5], e[4], shape_point(e[4].x, bottom))
+    shape_quad(uv, shape_point(left, e[7].y), e[7], e[6], shape_point(left, e[6].y))
+    shape_end()
+}

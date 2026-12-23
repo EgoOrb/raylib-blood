@@ -1,0 +1,186 @@
+// Ported from rcore.c. These snapshots share the desktop input layout.
+namespace raylib
+
+@repr(C) @derive(Copy)
+priv struct InputQueue {
+    items: [i32; 16]
+    count: i32
+}
+
+@repr(C) @derive(Copy)
+priv struct KeyInput {
+    exit_key: i32
+    keys: [u8; 512]
+    previous: [u8; 512]
+    repeat: [u8; 512]
+    presses: InputQueue
+    chars: InputQueue
+}
+
+@repr(C) @derive(Copy)
+priv struct MouseInput {
+    offset: Vector2
+    scale: Vector2
+    position: Vector2
+    previous_position: Vector2
+    locked_position: Vector2
+    cursor: i32
+    hidden: bool
+    locked: bool
+    on_screen: bool
+    buttons: [u8; 8]
+    previous: [u8; 8]
+    wheel: Vector2
+    previous_wheel: Vector2
+}
+
+@repr(C) @derive(Copy)
+priv struct TouchInput {
+    count: i32
+    ids: [i32; 8]
+    positions: [Vector2; 8]
+    previous_positions: [Vector2; 8]
+    touches: [u8; 8]
+    previous: [u8; 8]
+}
+
+@repr(C) @derive(Copy)
+priv struct PadInput {
+    last_button: i32
+    axis_count: [i32; 4]
+    ready: [bool; 4]
+    names: [u8; 512]
+    buttons: [u8; 128]
+    previous: [u8; 128]
+    axes: [f32; 32]
+}
+
+@repr(C) @derive(Copy)
+priv struct InputState {
+    keyboard: KeyInput
+    mouse: MouseInput
+    touch: TouchInput
+    pads: PadInput
+}
+
+priv fn dequeue(chars: bool) -> i32 needs { Backend } {
+    let queue = Backend.queue(chars)
+    if queue.count <= 0 { return 0 }
+    let first = queue.items[0]
+    queue.count -= 1
+    for i in 0..queue.count.to_u64() { queue.items[i] = queue.items[i + 1] }
+    queue.items[queue.count.to_u64()] = 0
+    Backend.store_queue(chars, move queue)
+    first
+}
+
+pub fn get_key_pressed() -> i32 needs { Backend } { dequeue(false) }
+pub fn get_char_pressed() -> i32 needs { Backend } { dequeue(true) }
+
+priv fn record(frame: u32, kind: u32, a: i32, b: i32, c: i32) needs { Backend } {
+    let event = AutomationEvent { frame, r#type: kind, params: [a, b, c, 0] }
+    Backend.store_event(move event)
+}
+
+priv fn moved(now: Vector2, old: Vector2) -> bool {
+    now.x.to_i32_sat() != old.x.to_i32_sat() || now.y.to_i32_sat() != old.y.to_i32_sat()
+}
+
+priv fn record_events() needs { Backend } {
+    if !Backend.recording() { return }
+    let frame = Backend.frame()
+    let state = Backend.input()
+    for i in 0..512 {
+        if state.keyboard.keys[i] != 0 { record(frame, INPUT_KEY_DOWN, i.to_i32(), 0, 0) }
+        else if state.keyboard.previous[i] != 0 { record(frame, INPUT_KEY_UP, i.to_i32(), 0, 0) }
+    }
+    let m = state.mouse
+    for i in 0..8 {
+        if m.buttons[i] != 0 { record(frame, INPUT_MOUSE_BUTTON_DOWN, i.to_i32(), 0, 0) }
+        else if m.previous[i] != 0 { record(frame, INPUT_MOUSE_BUTTON_UP, i.to_i32(), 0, 0) }
+    }
+    if moved(m.position, m.previous_position) {
+        record(frame, INPUT_MOUSE_POSITION, m.position.x.to_i32_sat(), m.position.y.to_i32_sat(), 0)
+    }
+    if moved(m.wheel, m.previous_wheel) {
+        record(frame, INPUT_MOUSE_WHEEL_MOTION, m.wheel.x.to_i32_sat(), m.wheel.y.to_i32_sat(), 0)
+    }
+    for i in 0..8 {
+        if state.touch.touches[i] != 0 { record(frame, INPUT_TOUCH_DOWN, i.to_i32(), 0, 0) }
+        else if state.touch.previous[i] != 0 { record(frame, INPUT_TOUCH_UP, i.to_i32(), 0, 0) }
+        let p = state.touch.positions[i]
+        if moved(p, state.touch.previous_positions[i]) {
+            record(frame, INPUT_TOUCH_POSITION, i.to_i32(), p.x.to_i32_sat(), p.y.to_i32_sat())
+        }
+    }
+    for pad in 0..4 {
+        for button in 0..32 {
+            let i = pad*32 + button
+            if state.pads.buttons[i] != 0 { record(frame, INPUT_GAMEPAD_BUTTON_DOWN, pad.to_i32(), button.to_i32(), 0) }
+            else if state.pads.previous[i] != 0 { record(frame, INPUT_GAMEPAD_BUTTON_UP, pad.to_i32(), button.to_i32(), 0) }
+        }
+        for axis in 0..8 {
+            let rest: f32 = if axis == 4 || axis == 5 { -1.0 } else { 0.0 }
+            let value = get_gamepad_axis_movement(pad.to_i32(), axis.to_i32())
+            if value != rest {
+                record(frame, INPUT_GAMEPAD_AXIS_MOTION, pad.to_i32(), axis.to_i32(), (value*32768.0).to_i32_sat())
+            }
+        }
+    }
+    let gesture = Backend.gestures().current
+    if gesture != GESTURE_NONE { record(frame, INPUT_GESTURE, gesture.to_i32(), 0, 0) }
+}
+
+pub fn play_automation_event(event: AutomationEvent) needs { Backend } {
+    if Backend.recording() { return }
+    let t = event.r#type
+    let a = event.params[0]
+    let b = event.params[1]
+    let c = event.params[2]
+    let state = Backend.input()
+    if t == INPUT_KEY_UP || t == INPUT_KEY_DOWN {
+        if a < 0 || a >= 512 { return }
+        let key = a.to_u64()
+        state.keyboard.keys[key] = if t == INPUT_KEY_DOWN { 1 } else { 0 }
+        if t == INPUT_KEY_DOWN && state.keyboard.previous[key] == 0 && state.keyboard.presses.count < 16 {
+            let count = state.keyboard.presses.count.to_u64()
+            state.keyboard.presses.items[count] = a
+            state.keyboard.presses.count += 1
+        }
+    } else if t == INPUT_MOUSE_BUTTON_UP || t == INPUT_MOUSE_BUTTON_DOWN {
+        if a < 0 || a >= 8 { return }
+        state.mouse.buttons[a.to_u64()] = if t == INPUT_MOUSE_BUTTON_DOWN { 1 } else { 0 }
+    } else if t == INPUT_MOUSE_POSITION {
+        state.mouse.position = Vector2 { x: a.to_f32(), y: b.to_f32() }
+    } else if t == INPUT_MOUSE_WHEEL_MOTION {
+        state.mouse.wheel = Vector2 { x: a.to_f32(), y: b.to_f32() }
+    } else if t == INPUT_TOUCH_POSITION {
+        if a < 0 || a >= 8 { return }
+        state.touch.positions[a.to_u64()] = Vector2 { x: b.to_f32(), y: c.to_f32() }
+    } else if t == INPUT_TOUCH_UP || t == INPUT_TOUCH_DOWN {
+        if a < 0 || a >= 8 { return }
+        state.touch.touches[a.to_u64()] = if t == INPUT_TOUCH_DOWN { 1 } else { 0 }
+    } else if t == INPUT_GAMEPAD_CONNECT || t == INPUT_GAMEPAD_DISCONNECT {
+        if a < 0 || a >= 4 { return }
+        state.pads.ready[a.to_u64()] = t == INPUT_GAMEPAD_CONNECT
+    } else if t == INPUT_GAMEPAD_BUTTON_UP || t == INPUT_GAMEPAD_BUTTON_DOWN {
+        if a < 0 || a >= 4 || b < 0 || b >= 32 { return }
+        state.pads.buttons[(a*32 + b).to_u64()] = if t == INPUT_GAMEPAD_BUTTON_DOWN { 1 } else { 0 }
+    } else if t == INPUT_GAMEPAD_AXIS_MOTION {
+        if a < 0 || a >= 4 || b < 0 || b >= 8 { return }
+        state.pads.axes[(a*8 + b).to_u64()] = c.to_f32()/32768.0
+    } else {
+        if t == INPUT_GESTURE && a >= 0 {
+            let gestures = Backend.gestures()
+            gestures.current = a.to_u32()
+            Backend.store_gestures(move gestures)
+        } else if t == WINDOW_CLOSE { Backend.request_close() }
+        else if t == WINDOW_MAXIMIZE { maximize_window() }
+        else if t == WINDOW_MINIMIZE { minimize_window() }
+        else if t == WINDOW_RESIZE { set_window_size(a, b) }
+        else if t == ACTION_TAKE_SCREENSHOT { capture_frame() }
+        else if t == ACTION_SETTARGETFPS { set_target_fps(a) }
+        return
+    }
+    Backend.store_input(move state)
+}

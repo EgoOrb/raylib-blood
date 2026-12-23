@@ -1,0 +1,154 @@
+// Adapted from raylib's rlgl.h for the OpenGL 3.3 desktop backend. See LICENSE.
+namespace raylib
+
+priv const GL_TEXTURE_2D: u32 = 0x0de1
+priv const GL_TEXTURE_CUBE_MAP: u32 = 0x8513
+priv const GL_TEXTURE_CUBE_MAP_POSITIVE_X: u32 = 0x8515
+priv const GL_TEXTURE_WRAP_R: i32 = 0x8072
+priv const GL_TEXTURE_MAX_ANISOTROPY: i32 = 0x84fe
+priv const GL_TEXTURE_LOD_BIAS: i32 = 0x8501
+priv const GL_TEXTURE_BASE_LEVEL: i32 = 0x813c
+priv const GL_TEXTURE_MAX_LEVEL: i32 = 0x813d
+priv const GL_TEXTURE_WIDTH: u32 = 0x1000
+priv const GL_TEXTURE_HEIGHT: u32 = 0x1001
+
+priv fn gl_texture_parameter(target: u32, param: i32, value: i32) needs { Backend } {
+    let caps = Backend.gl_texture_caps()
+    if caps.anisotropy >= 1.0 && (target == GL_TEXTURE_CUBE_MAP || param == RL_TEXTURE_FILTER_ANISOTROPIC) {
+        Backend.gl_tex_f(target, GL_TEXTURE_MAX_ANISOTROPY, 1.0)
+    }
+    if param == RL_TEXTURE_WRAP_S || param == RL_TEXTURE_WRAP_T {
+        if value != RL_TEXTURE_WRAP_MIRROR_CLAMP || caps.mirror { Backend.gl_tex_i(target, param, value) }
+    } else if param == RL_TEXTURE_MAG_FILTER || param == RL_TEXTURE_MIN_FILTER {
+        Backend.gl_tex_i(target, param, value)
+    } else if param == RL_TEXTURE_FILTER_ANISOTROPIC && caps.anisotropy >= 1.0 {
+        Backend.gl_tex_f(target, GL_TEXTURE_MAX_ANISOTROPY, value.to_f32().clamp(1.0, caps.anisotropy))
+    } else if param == RL_TEXTURE_MIPMAP_BIAS_RATIO {
+        Backend.gl_tex_f(target, GL_TEXTURE_LOD_BIAS, value.to_f32()/100.0)
+    }
+}
+
+pub fn rl_texture_parameters(id: u32, param: i32, value: i32) needs { Backend } {
+    rl_enable_texture(id)
+    gl_texture_parameter(GL_TEXTURE_2D, param, value)
+    rl_disable_texture()
+}
+
+pub fn rl_cubemap_parameters(id: u32, param: i32, value: i32) needs { Backend } {
+    rl_enable_texture_cubemap(id)
+    gl_texture_parameter(GL_TEXTURE_CUBE_MAP, param, value)
+    rl_disable_texture_cubemap()
+}
+
+priv fn gl_texture_defaults(target: u32, wrap: i32, levels: i32) needs { Backend } {
+    let cube = target == GL_TEXTURE_CUBE_MAP
+    let filter = if cube || levels > 1 { RL_TEXTURE_FILTER_LINEAR } else { RL_TEXTURE_FILTER_NEAREST }
+    Backend.gl_tex_i(target, RL_TEXTURE_WRAP_S, wrap)
+    Backend.gl_tex_i(target, RL_TEXTURE_WRAP_T, wrap)
+    if cube { Backend.gl_tex_i(target, GL_TEXTURE_WRAP_R, wrap) }
+    Backend.gl_tex_i(target, RL_TEXTURE_MAG_FILTER, filter)
+    Backend.gl_tex_i(target, RL_TEXTURE_MIN_FILTER, if levels > 1 { RL_TEXTURE_FILTER_MIP_LINEAR } else { filter })
+    if levels > 1 {
+        Backend.gl_tex_i(target, GL_TEXTURE_BASE_LEVEL, 0)
+        Backend.gl_tex_i(target, GL_TEXTURE_MAX_LEVEL, levels - 1)
+    }
+}
+
+// Both layouts store all faces at one mip level before the next level.
+// Keep the offset in bytes so an empty texture never requires null arithmetic.
+priv fn gl_upload(data: [u8], width: i32, height: i32, format: i32,
+                  levels: i32, cube: bool) -> u32 needs { Backend } {
+    let caps = Backend.gl_texture_caps()
+    let size = mip_bytes(width, height, format, levels)
+    if !caps.ready || size <= 0 { return 0 }
+    let count: u32 = if cube { 6 } else { 1 }
+    if !data.is_empty() && data.len() < size.to_u64()*count.to_u64() { return 0 }
+    let pixels = gl_pixel_layout(format, caps)
+    if pixels.internal == 0 || (pixels.format == 0 && data.is_empty()) { return 0 }
+    let target = if cube { GL_TEXTURE_CUBE_MAP } else { GL_TEXTURE_2D }
+    let wrap = if cube { RL_TEXTURE_WRAP_CLAMP } else { RL_TEXTURE_WRAP_REPEAT }
+    let id = Backend.gl_new_texture()
+    if id == 0 { return 0 }
+    if cube { rl_enable_texture_cubemap(id) } else { rl_enable_texture(id) }
+    let w = width
+    let h = height
+    let offset: u64 = 0
+    for level in 0..levels {
+        let bytes = rl_get_pixel_data_size(w, h, format)
+        let compressed = if pixels.format == 0 { bytes } else { 0 }
+        for face in 0..count {
+            let image = if cube { GL_TEXTURE_CUBE_MAP_POSITIVE_X + face } else { target }
+            let layout = pixels
+            let src: Option<[u8]> = if data.is_empty() { .None } else { .Some(data[offset..offset + bytes.to_u64()]) }
+            Backend.gl_image(image, level, w, h, move layout, compressed, src)
+            offset += bytes.to_u64()
+        }
+        w = std.num.max(1, w/2)
+        h = std.num.max(1, h/2)
+    }
+    if format == RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE || format == RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA {
+        let red = GL_RED.to_i32()
+        let alpha = if format == RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE { RL_ONE } else { GL_GREEN.to_i32() }
+        Backend.gl_swizzle(target, [red, red, red, alpha])
+    }
+    gl_texture_defaults(target, wrap, levels)
+    if cube { rl_disable_texture_cubemap() } else { rl_disable_texture() }
+    id
+}
+
+pub fn rl_load_texture(data: [u8], width: i32, height: i32,
+                       format: i32, mipmap_count: i32) -> u32 needs { Backend } {
+    gl_upload(data, width, height, format, mipmap_count, false)
+}
+
+pub fn rl_load_texture_cubemap(data: [u8], size: i32, format: i32, mipmap_count: i32) -> u32 needs { Backend } {
+    gl_upload(data, size, size, format, mipmap_count, true)
+}
+
+pub fn rl_update_texture(id: u32, offset_x: i32, offset_y: i32, width: i32, height: i32,
+                         format: i32, data: [u8]) needs { Backend } {
+    let size = rl_get_pixel_data_size(width, height, format)
+    if size <= 0 || data.len() < size.to_u64() { return }
+    let pixels = gl_pixel_layout(format, Backend.gl_texture_caps())
+    if pixels.format == 0 { return }
+    rl_enable_texture(id)
+    Backend.gl_sub_image(offset_x, offset_y, width, height, move pixels, data)
+}
+
+priv fn gl_power_of_two(n: i32) -> bool { n > 0 && (n & (n - 1)) == 0 }
+
+priv fn gl_mip_count(width: i32, height: i32) -> i32 {
+    let size = std.num.max(width, height)
+    let levels: i32 = 0
+    while size > 0 {
+        size /= 2
+        levels += 1
+    }
+    levels
+}
+
+pub fn rl_gen_texture_mipmaps(id: u32, width: i32, height: i32, format: i32, mut mipmaps: i32) needs { Backend } {
+    let caps = Backend.gl_texture_caps()
+    if !caps.ready || width <= 0 || height <= 0 { return }
+    if !caps.npot && !(gl_power_of_two(width) && gl_power_of_two(height)) { return }
+    rl_enable_texture(id)
+    Backend.gl_mipmaps()
+    mipmaps = gl_mip_count(width, height)
+    rl_disable_texture()
+}
+
+pub fn rl_read_texture_pixels(id: u32, width: i32, height: i32, format: i32) -> Vec<u8> needs { Backend } {
+    let caps = Backend.gl_texture_caps()
+    let pixels = gl_pixel_layout(format, caps)
+    let size = rl_get_pixel_data_size(width, height, format)
+    if !caps.ready || pixels.format == 0 || size == 0 { return [] }
+    rl_enable_texture(id)
+    defer rl_disable_texture()
+    // glGetTexImage writes the entire level regardless of the buffer size.
+    if width != Backend.gl_texture_extent(GL_TEXTURE_WIDTH) || height != Backend.gl_texture_extent(GL_TEXTURE_HEIGHT) {
+        return []
+    }
+    let data = mem_alloc(size.to_u32())
+    Backend.gl_read_image(move pixels, mut data)
+    data
+}

@@ -1,0 +1,63 @@
+namespace raylib
+
+test "rectangles have half-open edges and intersect symmetrically" {
+    let a = Rectangle { x: 3.0, y: 4.0, width: 5.0, height: 6.0 }
+    let b = Rectangle { x: 2.0, y: 8.0, width: 4.0, height: 6.0 }
+    assert check_collision_point_rec(Vector2 { x: 3.0, y: 4.0 }, a)
+    assert !check_collision_point_rec(Vector2 { x: 8.0, y: 5.0 }, a)
+    assert !check_collision_point_rec(Vector2 { x: 4.0, y: 10.0 }, a)
+    assert check_collision_recs(a, b)
+    let overlap = get_collision_rec(b, a)
+    assert overlap.x == 3.0 && overlap.y == 8.0
+    assert overlap.width == 3.0 && overlap.height == 2.0
+    let adjacent = Rectangle { y: 10.0, ..b }
+    assert !check_collision_recs(a, adjacent)
+    assert get_collision_rec(a, adjacent).width == 0.0
+}
+
+test "circles include tangents and test the actual rectangle corner" {
+    let a = Vector2 { x: 0.0, y: 0.0 }
+    let b = Vector2 { x: 3.0, y: 4.0 }
+    let rect = Rectangle { x: 3.0, y: 4.0, width: 5.0, height: 6.0 }
+    assert check_collision_point_circle(a, b, 5.0)
+    assert check_collision_circles(a, 2.0, b, 3.0)
+    assert !check_collision_circles(a, 2.0, b, 2.99)
+    assert !check_collision_circle_rec(a, 4.5, rect)
+    assert check_collision_circle_rec(a, 5.0, rect)
+    assert check_collision_circle_line(a, 5.0, b, b)
+    assert !check_collision_circle_line(a, 4.9, b, b)
+    assert check_collision_circle_line(a, 3.0, b, Vector2 { x: 3.0, y: -4.0 })
+    assert !check_collision_circle_line(a, 3.0, b, Vector2 { x: 3.0, y: 9.0 })
+}
+
+test "line segments retain the output on a miss and include endpoints" {
+    let a = Vector2 { x: 0.0, y: 0.0 }
+    let b = Vector2 { x: 4.0, y: 4.0 }
+    let c = Vector2 { x: 0.0, y: 4.0 }
+    let d = Vector2 { x: 4.0, y: 0.0 }
+    let hit = a
+    assert check_collision_lines(a, b, c, d, mut hit)
+    assert hit.x == 2.0 && hit.y == 2.0
+    assert !check_collision_lines(a, d, b, c, mut hit)
+    assert !check_collision_lines(a, b, b, a, mut hit)
+    assert hit.x == 2.0 && hit.y == 2.0
+    assert check_collision_lines(a, b, b, c, mut hit)
+    assert hit.x == 4.0 && hit.y == 4.0
+    assert check_collision_point_line(c, c, a, 1)
+    assert !check_collision_point_line(Vector2 { x: 1.0, y: 2.0 }, a, c, 1)
+    assert check_collision_point_line(Vector2 { x: 1.0, y: 2.0 }, c, a, 2)
+}
+
+test "triangle and concave polygon interiors" {
+    let a = Vector2 { x: 0.0, y: 0.0 }
+    let b = Vector2 { x: 4.0, y: 0.0 }
+    let c = Vector2 { x: 0.0, y: 4.0 }
+    let middle = Vector2 { x: 1.0, y: 1.0 }
+    assert check_collision_point_triangle(middle, a, b, c)
+    assert !check_collision_point_triangle(a, a, b, c)
+    assert !check_collision_point_triangle(middle, a, a, b)
+    let poly: [Vector2; 5] = [a, b, Vector2 { x: 4.0, y: 4.0 }, Vector2 { x: 2.0, y: 2.0 }, c]
+    assert check_collision_point_poly(middle, poly)
+    assert !check_collision_point_poly(Vector2 { x: 2.0, y: 3.0 }, poly)
+    assert !check_collision_point_poly(middle, [a, b])
+}

@@ -1,0 +1,56 @@
+namespace raylib
+
+test "3D primitive corners and degenerate inputs" {
+    let p = cube_corners(2.0, 4.0, 6.0)
+    assert vector3_equals(p[0], Vector3 { x: -1.0, y: -2.0, z: 3.0 })
+    assert vector3_equals(p[6], vector3_negate(p[0]))
+    assert vector3_equals(cylinder_point(1, 90.0, 2.0, 1.0), Vector3 { x: 2.0, y: 1.0, z: 0.0 })
+    provide { Backend } {
+        draw_triangle_strip_3d([vector3_zero(), vector3_one()], RED)
+        draw_sphere_ex(vector3_zero(), 1.0, 0, 8, RED)
+        draw_sphere_wires(vector3_one(), 1.0, 8, -1, RED)
+    }
+}
+
+test "3D oriented cylinder basis and capsule poles" {
+    let a = Vector3 { x: -2.0, y: 1.0, z: 3.0 }
+    let b = Vector3 { x: 0.0, y: 0.0, z: 10.0 }
+    let frame = cylinder_frame(vector3_subtract(b, a))
+    let point = rim_point(frame, a, 2.0, 0.6, 0.8)
+    assert float_equals(vector3_distance(a, point), 2.0)
+    assert float_equals(vector3_dot_product(vector3_subtract(point, a), frame.axis), 0.0)
+    let pole = hemisphere_point(frame, b, 2.0, 1.0, 0.0, 0.6, 0.8)
+    assert vector3_equals(pole, vector3_add(b, vector3_scale(frame.axis, 2.0)))
+    provide { Backend } {
+        draw_cylinder_ex(a, a, 2.0, 1.0, 8, BLUE)
+        draw_cylinder_wires_ex(b, b, 2.0, 1.0, 8, BLUE)
+    }
+}
+
+test "3D billboard pivot, mirroring and rotation" {
+    let camera = Camera3D {
+        position: Vector3 { x: 0.0, y: 0.0, z: 10.0 }
+        target: vector3_zero()
+        up: Vector3 { x: 0.0, y: 1.0, z: 0.0 }
+        fovy: 45.0
+        projection: CAMERA_PERSPECTIVE
+    }
+    let source = Rectangle { x: 0.0, y: 0.0, width: 64.0, height: 32.0 }
+    let size = Vector2 { x: -4.0, y: 2.0 }
+    let pivot = vector2_scale(size, 0.5)
+    let p = billboard_corners(camera, mut source, vector3_zero(), camera.up, size, pivot, 90.0)
+    assert source.width == -64.0
+    assert source.x == 4.0
+    assert vector3_equals(p[0], Vector3 { x: 1.0, y: -2.0, z: 0.0 })
+    assert vector3_equals(p[2], vector3_negate(p[0]))
+    let normal = vector3_cross_product(vector3_subtract(p[1], p[0]), vector3_subtract(p[2], p[0]))
+    assert normal.z > 0.0
+}
+
+test "3D instance transform composes with the model's own transform" {
+    let base = matrix_translate(1.0, 0.0, 0.0)
+    let axis = Vector3 { x: 0.0, y: 0.0, z: 1.0 }
+    let scale = Vector3 { x: 2.0, y: 1.0, z: 1.0 }
+    let m = model_transform(base, vector3_one(), axis, 90.0, scale)
+    assert vector3_equals(vector3_transform(vector3_zero(), m), Vector3 { x: 1.0, y: 3.0, z: 1.0 })
+}

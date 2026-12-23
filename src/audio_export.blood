@@ -1,0 +1,75 @@
+// Ported from raudio.c. Wave storage is interleaved by channel.
+namespace raylib
+
+priv fn wave_bytes(w: Wave) -> u64 {
+    if !is_wave_valid(w) || sample_format(w.sample_size) == 0 { return 0 }
+    let frames = w.frame_count.to_u64()*w.channels.to_u64()
+    let stride = (w.sample_size/8).to_u64()
+    if frames > (2147483647 - 45)/stride { return 0 }
+    frames*stride
+}
+
+pub fn export_wave(wave: Wave, file_name: str) -> bool needs { Backend } {
+    let n = wave_bytes(wave)
+    if n == 0 { return false }
+    if is_file_extension(file_name, ".raw") {
+        return save_file_data(file_name, wave.data)
+    }
+    if is_file_extension(file_name, ".qoa") {
+        if wave.sample_size != 16 || wave.channels > 8 || wave.sample_rate > 16777215 { return false }
+        let size: i32 = 0
+        let .Some(encoded) = Backend.qoa(wave.data, wave.frame_count, wave.channels, wave.sample_rate, mut size) else { return false }
+        let data = take_native_bytes(encoded, size)
+        return !data.is_empty() && save_file_data(file_name, data)
+    }
+    if !is_file_extension(file_name, ".wav") { return false }
+    let stride = wave.channels.to_u64()*(wave.sample_size/8).to_u64()
+    if stride > 65535 || wave.sample_rate.to_u64()*stride > 4294967295 { return false }
+    let pad = n%2
+    let bytes = std.bytes.Bytes.with_capacity(44 + n + pad)
+    bytes.push_str("RIFF")
+    bytes.push_u32_le((n + pad + 36).to_u32())
+    bytes.push_str("WAVEfmt ")
+    bytes.push_u32_le(16)
+    bytes.push_u16_le(if wave.sample_size == 32 { 3 } else { 1 })
+    bytes.push_u16_le(wave.channels.to_u16())
+    bytes.push_u32_le(wave.sample_rate)
+    bytes.push_u32_le(wave.sample_rate*stride.to_u32())
+    bytes.push_u16_le(stride.to_u16())
+    bytes.push_u16_le(wave.sample_size.to_u16())
+    bytes.push_str("data")
+    bytes.push_u32_le(n.to_u32())
+    for i in 0..n { bytes.push_byte(wave.data[i]) }
+    if pad != 0 { bytes.push_byte(0) }
+    save_file_data(file_name, bytes)
+}
+
+pub fn export_wave_as_code(wave: Wave, file_name: str) -> bool needs { Backend } {
+    let n = wave_bytes(wave)
+    if n == 0 { return false }
+    let name = export_identifier(get_file_name_without_ext(file_name))
+    let text = std.bytes.Bytes.new()
+    text.push_str("// Interleaved audio exported by raylib-blood.\n\n")
+    text.push_str("#define ${name}_FRAME_COUNT ${wave.frame_count}\n")
+    text.push_str("#define ${name}_SAMPLE_RATE ${wave.sample_rate}\n")
+    text.push_str("#define ${name}_SAMPLE_SIZE ${wave.sample_size}\n")
+    text.push_str("#define ${name}_CHANNELS ${wave.channels}\n\n")
+    if wave.sample_size == 32 {
+        let samples = load_wave_samples(wave)
+        text.push_str("static float ${name}_DATA[${n/4}] = {\n    ")
+        for i in 0..(n/4) {
+            if i > 0 { text.push_str(if i%20 == 0 { ",\n    " } else { ", " }) }
+            text.push_str(std.text.fmt_f64_fixed_ties_even(samples[i].to_f64(), 4))
+            text.push_str("f")
+        }
+    } else {
+        text.push_str("static unsigned char ${name}_DATA[$n] = {\n    ")
+        for i in 0..n {
+            if i > 0 { text.push_str(if i%20 == 0 { ",\n    " } else { ", " }) }
+            text.push_str("0x")
+            text.push_hex(wave.data[i].to_u64(), 2, .Lower)
+        }
+    }
+    text.push_str("\n};\n")
+    save_file_text(file_name, text.to_str() ?? "")
+}
