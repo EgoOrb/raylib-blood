@@ -1,0 +1,139 @@
+namespace examples
+
+// Shared typography, controls and deterministic capture for the six studies.
+priv const INK: raylib.Color = raylib.Color { r: 9, g: 9, b: 9, a: 255 }
+priv const PAPER: raylib.Color = raylib.Color { r: 255, g: 243, b: 236, a: 255 }
+priv const RED: raylib.Color = raylib.Color { r: 220, g: 31, b: 58, a: 255 }
+priv const HOT: raylib.Color = raylib.Color { r: 255, g: 66, b: 88, a: 255 }
+priv const GRAY: raylib.Color = raylib.Color { r: 167, g: 162, b: 155, a: 255 }
+priv const RULE: raylib.Color = raylib.Color { r: 52, g: 48, b: 47, a: 255 }
+
+priv linear struct Studio {
+    mono: raylib.Font
+    display: raylib.Font
+    args: Vec<str>
+    auto: bool
+    menu: bool
+    shot: str
+    frames: str
+    limit: i32
+}
+
+priv fn option_value(args: [str], key: str) -> str {
+    for i in 0..args.len() {
+        if args[i] == key && i + 1 < args.len() { return args[i + 1].clone() }
+    }
+    ""
+}
+
+priv fn asset_path(file: str) -> str needs { raylib.Backend } {
+    let path = "examples/assets/$file"
+    if raylib.file_exists(path) { return path }
+    "${raylib.get_application_directory()}../$path"
+}
+
+priv fn studio(move args: Vec<str>) -> Studio needs { raylib.Backend } {
+    let shot = option_value(args, "--shot")
+    let frames = option_value(args, "--frames")
+    let at = std.num.parse_u64(option_value(args, "--at")) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    let limit: i32 = if !frames.is_empty() { 270 } else if !shot.is_empty() { std.num.min(at, 100000).to_i32() + 1 }
+        else if args.contains("--one-frame") { 1 } else { 0 }
+    let auto = limit > 0 || args.contains("--auto")
+    raylib.set_config_flags(raylib.FLAG_MSAA_4X_HINT)
+    raylib.init_window(1280, 720, "Blood  /  raylib")
+    let menu = args.contains("--gallery")
+    if menu { raylib.set_exit_key(raylib.KEY_NULL) }
+    if limit == 0 { raylib.set_target_fps(60) }
+    let mono = raylib.load_font_ex(asset_path("spacemono/SpaceMono-Regular.ttf"), 40, [])
+    let display = raylib.load_font_ex(asset_path("anton/Anton-Regular.ttf"), 144, [])
+    raylib.set_texture_filter(raylib.font_texture(mono), raylib.TEXTURE_FILTER_BILINEAR)
+    raylib.set_texture_filter(raylib.font_texture(display), raylib.TEXTURE_FILTER_BILINEAR)
+    Studio { mono, display, args, auto, menu, shot, frames, limit }
+}
+
+priv fn finish_studio(move app: Studio) needs { raylib.Backend } {
+    let Studio { mono, display, .. } = app
+    raylib.unload_font(move display)
+    raylib.unload_font(move mono)
+    raylib.close_window()
+}
+
+priv fn running(app: Studio, frame: i32) -> bool needs { raylib.Backend } {
+    (app.limit == 0 || frame < app.limit) && !raylib.window_should_close() &&
+        !(app.menu && raylib.is_key_pressed(raylib.KEY_ESCAPE))
+}
+
+priv fn step(app: Studio) -> f32 needs { raylib.Backend } {
+    if app.limit > 0 { return 1.0/30.0 }
+    std.num.clamp(raylib.get_frame_time(), 0.001, 0.05)
+}
+
+priv fn label(app: Studio, text: str, x: i32, y: i32, size: i32, color: raylib.Color) needs { raylib.Backend } {
+    let position = raylib.Vector2 { x: x.to_f32(), y: (y - size/4).to_f32() }
+    raylib.draw_text_ex(app.mono, text, position, size.to_f32()*1.4, 0.0, color)
+}
+
+priv fn text_width(app: Studio, text: str, size: i32) -> i32 needs { raylib.Backend } {
+    raylib.measure_text_ex(app.mono, text, size.to_f32()*1.4, 0.0).x.to_i32()
+}
+
+priv fn title(app: Studio, text: str, x: i32, y: i32, size: i32, color: raylib.Color) needs { raylib.Backend } {
+    let position = raylib.Vector2 { x: x.to_f32(), y: (y - size/5).to_f32() }
+    raylib.draw_text_ex(app.display, text, position, size.to_f32()*1.4, 0.0, color)
+}
+
+priv fn open_page() needs { raylib.Backend } {
+    raylib.begin_drawing()
+    raylib.clear_background(INK)
+}
+
+priv fn drop_mark(x: i32, y: i32) needs { raylib.Backend } {
+    raylib.draw_triangle(raylib.Vector2 { x: x.to_f32(), y: (y - 19).to_f32() },
+        raylib.Vector2 { x: (x - 10).to_f32(), y: (y - 2).to_f32() },
+        raylib.Vector2 { x: (x + 10).to_f32(), y: (y - 2).to_f32() }, RED)
+    raylib.draw_circle(x, y + 3, 11.3, RED)
+}
+
+priv fn controls(app: Studio, help: str, menu: bool) needs { raylib.Backend } {
+    let x: i32 = 44
+    for binding in help.split("     ") {
+        let pair = binding.split("   ")
+        if pair.len() == 2 {
+            let width = text_width(app, pair[0], 18) + 18
+            raylib.draw_rectangle_lines(x, 666, width, 31, RULE)
+            label(app, pair[0], x + 9, 672, 18, PAPER)
+            x += width + 10
+        }
+        let action = pair[pair.len() - 1]
+        label(app, action, x, 672, 18, GRAY)
+        x += text_width(app, action, 18) + 36
+    }
+    let esc = if app.menu && !menu { "esc   back" } else { "esc   exit" }
+    label(app, esc, 1236 - text_width(app, esc, 18), 672, 18, GRAY)
+}
+
+priv fn close_page(app: Studio, frame: i32, number: str, name: str, help: str) needs { raylib.Backend } {
+    raylib.draw_rectangle(0, 0, 1280, 76, INK)
+    raylib.draw_rectangle(0, 644, 1280, 76, INK)
+    raylib.draw_rectangle(44, 75, 1192, 1, RULE)
+    raylib.draw_rectangle(44, 644, 1192, 1, RULE)
+    drop_mark(56, 40)
+    title(app, "BLOOD", 76, 20, 38, RED)
+    label(app, "/", 182, 26, 22, GRAY)
+    label(app, "raylib", 216, 26, 22, PAPER)
+    label(app, name, 1112 - text_width(app, name, 21), 27, 21, PAPER)
+    raylib.draw_rectangle(1136, 23, 100, 30, RED)
+    let badge = if number == "" { "GALLERY" } else { "$number / 06" }
+    label(app, badge, 1150, 29, 18, INK)
+    controls(app, help, number == "")
+    if !app.frames.is_empty() || (!app.shot.is_empty() && frame + 1 == app.limit) {
+        raylib.rl_draw_render_batch_active()
+        let image = raylib.load_image_from_screen()
+        let file = if app.frames.is_empty() { app.shot.clone() } else { "${app.frames}/$frame.raw" }
+        expect(raylib.export_image(image, file))
+    }
+    raylib.end_drawing()
+}

@@ -17,7 +17,11 @@ Blood implements the frame loop, input polling, recording and replay, cameras, m
 
 The backend provides platform initialization and callbacks, some window operations, shared renderer state, GL setup and batch submission, the built-in font, format decoders, audio mixing and music streaming. It builds from source without a system raylib installation. The tested platform is Linux x86-64. Other platforms and the complete upstream example collection remain unported.
 
-## Run the demo
+## Run the examples
+
+[![The raylib example launcher showing Liquid Ruby, Plasma, Pulse, Night Flight, Solar Rush and Mandelbrot](examples/media/gallery.png)](examples/README.md)
+
+Run `make gallery` to open the six interactive examples. Use the arrow keys and Enter, click a thumbnail, or press 1 through 6. Escape returns to the gallery. The [example guide](examples/README.md) includes controls, source, full-size screenshots, videos and instructions for network play.
 
 Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases), Clang 16 or newer, Make, Python 3.10 or newer and the development libraries for X11 and OpenGL. On Ubuntu the following packages also provide the headless test tools.
 
@@ -30,11 +34,10 @@ sudo apt-get install build-essential clang python3 git libx11-dev libxrandr-dev 
 By default Make reads `../raylib/src`. Use the source revision `19358c40d7bd5bccc1e89676cd445aa78e94795b`. If you have no sibling checkout, run `make fetch` once to download that revision into `.deps/raylib`. Set `RAYLIB=/path/to/raylib` to select a different checkout.
 
 ```sh
-make -j3 build
-./build/raylib-demo
+make -j3 gallery
 ```
 
-Press **Space** to pause the wave field, **Left** and **Right** to rotate the camera, and **Escape** to exit. The demo builds its scene at runtime. It needs no asset files.
+The original Wave Field demo is still available through `make demo`. Press **Space** to pause, **Left** and **Right** to rotate the camera, and **Escape** to exit. Wave Field builds its scene at runtime and needs no asset files.
 
 OpenGL 3.3 is the default. Use `make -j3 OPENGL=43 verify` for the OpenGL 4.3 build and its compute shader test. Keep `OPENGL=43` on subsequent Make commands to retain that configuration.
 
@@ -123,7 +126,7 @@ make -j3 verify
 | `make verify-safety` | Audits Blood sources and callback templates. Runs an external client, then checks that invalid private calls, field writes, moves and borrows fail to compile. |
 | `make verify-api` | Builds a separate consumer with no FFI declaration, checks all 943 linked symbols with `nm` and runs it with the device calls guarded. |
 | `make compare` | Compares 14,016 math cases with the C header, 571 image cases byte for byte with the C module, plus file, trace and mixer callbacks. The audio test uses the ALSA null device. |
-| `make smoke` | Builds the executable and runs window, input, 2D and 3D rendering, shader, framebuffer and demo checks under Xvfb. Uses ALSA's null device for audio. |
+| `make smoke` | Runs window, input, rendering, shader and framebuffer checks under Xvfb, then opens the launcher and each example for one frame. Uses ALSA's null device for audio. |
 | `make verify` | Runs all the checks above. |
 
 The tests exercise selected behaviors. Linking every function does not establish runtime equivalence on every driver, codec or physical device. The default configuration follows the upstream codec switches. Lint reports advisory notes about record copies and adjacent arguments of the same type.

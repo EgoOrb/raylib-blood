@@ -5,6 +5,12 @@ pub fn main() {
         let args = std.os.args()
         if args.contains("--smoke") { smoke(args.contains("--compute")) }
         else if args.contains("--audio") { audio_smoke() }
+        else if args.contains("--gallery") || study_index(args) >= 0 {
+            let app = studio(move args)
+            defer finish_studio(move app)
+            if app.menu { gallery(app) }
+            else { show_study(app, study_index(app.args)) }
+        }
         else { demo(args.contains("--one-frame")) }
     }
 }

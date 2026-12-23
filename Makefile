@@ -12,8 +12,11 @@ CPPFLAGS += -I$(SRC) -I$(SRC)/external/glfw/include -DPLATFORM_DESKTOP_GLFW \
 MODULES := mesh core rglfw rtextures text audio platform layout safe pixels texture callbacks
 OBJECTS := $(addprefix $(BUILD)/,$(addsuffix .o,$(MODULES)))
 DEMO := $(BUILD)/raylib-demo
+EXAMPLES := $(BUILD)/raylib-examples
+STUDIES := shader 8080 ui animation multiplayer mandelbrot
 
 .PHONY: all backend test check clean generate build demo smoke verify verify-api verify-safety compare fetch FORCE
+.PHONY: examples gallery $(STUDIES) capture
 all: test
 
 # Fetch the pinned src directory when no sibling raylib checkout is available.
@@ -70,10 +73,20 @@ build: backend
 demo: build
 	./$(DEMO)
 
+examples: backend
+	blood build examples.main --release -o $(EXAMPLES)
+
+gallery $(STUDIES): examples
+	./$(EXAMPLES) --$@ $(ARGS)
+
+capture: examples
+	python3 tools/capture_examples.py $(CAPTURE)
+
 smoke: build
 	xvfb-run -a ./$(DEMO) --smoke $(if $(filter 43,$(OPENGL)),--compute)
 	xvfb-run -a ./$(DEMO) --one-frame
 	ALSA_CONFIG_PATH="$(CURDIR)/tools/asound.conf" ./$(DEMO) --audio
+	xvfb-run -a sh -ec 'for name in $(STUDIES) gallery; do ./$(DEMO) --$$name --one-frame; done'
 
 # Serialize Blood commands sharing the workspace store, even with make -j.
 verify: backend
