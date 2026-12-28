@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Compile a consumer and verify that every indexed Blood call reached the linker."""
-from pathlib import Path
 import re
-import shutil
 import subprocess
-import tempfile
 
-root = Path(__file__).resolve().parents[1]
-src = root / "src"
+from verification import ROOT, verification_project
+
+src = ROOT / "src"
 
 # Generated branches must obey the same ownership rules as real applications.
 # The compiler rejects the probe if a new linear type lacks a disposal path.
@@ -101,13 +99,8 @@ def program(expected):
 
 
 def verify():
-    expected = [line.split("\t")[2] for line in (root / "api.tsv").read_text().splitlines()[1:]]
-    with tempfile.TemporaryDirectory(dir=root / "build") as directory:
-        work = Path(directory)
-        shutil.copytree(src, work / "src", ignore=shutil.ignore_patterns("*_tests.blood"))
-        shutil.copy(root / "package.blood", work)
-        (work / "build").mkdir()
-        shutil.copy(root / "build/libraylib_backend.a", work / "build")
+    expected = [line.split("\t")[2] for line in (ROOT / "api.tsv").read_text().splitlines()[1:]]
+    with verification_project() as (work, env):
         (work / "workspace.blood").write_text('Workspace { members: [".", "surface"] }\n')
         consumer = work / "surface"
         consumer.mkdir()
@@ -118,8 +111,8 @@ def verify():
         print(f"Linking {len(expected)} public functions from a separate package", flush=True)
         binary = work / "build/surface"
         subprocess.run(["blood", "build", "surface.main", "--dev", "--opt", "0", "--lto", "off",
-                        "--symbols", "-o", binary], cwd=work, check=True)
-        # Keep symbol checks independent of whether the guards run. Blood 0.0.19
+                        "--symbols", "-o", binary], cwd=work, env=env, check=True)
+        # Keep symbol checks independent of whether the guards run. Blood
         # mangles names as blood$<package>_<namespace>.<function>$<hash>.
         symbols = subprocess.check_output(["nm", "--defined-only", binary], text=True)
         # macOS prefixes C-visible symbols with an underscore, so allow an optional one.

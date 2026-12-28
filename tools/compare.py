@@ -2,13 +2,12 @@
 """Compare the port against the selected C checkout in an isolated Blood package."""
 from pathlib import Path
 import argparse
-import os
 import re
 import shutil
 import subprocess
-import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from verification import ROOT, verification_project
+
 FIXTURES = ROOT / "tools/compare"
 SEEDS = 96
 
@@ -114,15 +113,11 @@ priv fn near_component(a: f32, b: f32) -> bool {
 
 
 def compare(source):
-    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
-        work = Path(directory)
-        shutil.copytree(ROOT / "src", work / "src", ignore=shutil.ignore_patterns("*_tests.blood"))
+    with verification_project() as (work, env):
         for name in ("images", "audio"):
             shutil.copy(FIXTURES / f"{name}.blood.in", work / f"src/reference_{name}_tests.blood")
-        (work / "build").mkdir()
         lib = "build/libraylib_backend.a"
-        shutil.copy(ROOT / lib, work / lib)
-        manifest = (ROOT / "package.blood").read_text()
+        manifest = (work / "package.blood").read_text()
         symbols = ", ".join(f'"{name}"' for name in (
             "ref_math", "ref_filter", "ref_case", "ref_storage_hooks", "ref_read_bytes",
             "ref_read_text", "ref_write_bytes", "ref_write_text", "ref_trace", "ref_trace_received",
@@ -138,7 +133,7 @@ def compare(source):
         # Do not replace the implementation's audio.o in the archive.
         (work / "audio.o").rename(work / "callback_test.o")
         subprocess.run(["ar", "rcs", lib, "reference.o", "images.o", "callback_test.o"], check=True, cwd=work)
-        env = dict(os.environ, ALSA_CONFIG_PATH=str(ROOT / "tools/asound.conf"))
+        env["ALSA_CONFIG_PATH"] = str(ROOT / "tools/asound.conf")
         subprocess.run(["blood", "test", "--engine", "native"], check=True, cwd=work, env=env)
 
 

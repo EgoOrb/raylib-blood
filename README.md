@@ -1,6 +1,6 @@
 # raylib-blood
 
-A Blood 0.0.19 port of [raylib 6.5-dev](https://github.com/raysan5/raylib/tree/19358c40d7bd5bccc1e89676cd445aa78e94795b) for Linux and macOS desktops using GLFW and OpenGL. Linux uses X11; macOS uses Cocoa.
+A Blood port of [raylib 6.5-dev](https://github.com/raysan5/raylib/tree/19358c40d7bd5bccc1e89676cd445aa78e94795b) for Linux and macOS desktops using GLFW and OpenGL. Linux uses X11; macOS uses Cocoa.
 
 The library exposes all 943 functions in the five headers listed below. **No Blood source, example or test requires `std.Unsafe`.** Applications grant `raylib.Backend` for native operations. The **required C backend** builds from the pinned raylib source tree. The [API index](api.tsv) maps every upstream function to its Blood name and implementation. An entry marked `backend` goes through a generated Blood wrapper.
 
@@ -23,7 +23,11 @@ The backend provides platform initialization and callbacks, some window operatio
 
 Run `make gallery` to open the six interactive examples. Use the arrow keys and Enter, click a thumbnail, or press 1 through 6. Escape returns to the gallery. The [example guide](examples/README.md) includes controls, source, full-size screenshots, videos and instructions for network play.
 
-Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases), Clang 16 or newer, Make, Python 3.10 or newer and the development libraries for X11 and OpenGL. On macOS, the Xcode Command Line Tools (`xcode-select --install`) supply Clang, Make and the OpenGL, Cocoa and CoreAudio frameworks; no X11 packages are needed. On Ubuntu the following packages also provide the headless test tools.
+The [workspace](workspace.blood) pins [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23). If you already use Blood, run `blood toolchain install 0.0.23` to install it alongside your default compiler. Run `blood --version` in this directory to confirm the selection.
+
+Blood 0.0.23 rebuilds the workspace store in your user cache. On an existing checkout, a warning about ignoring the old `.blood/` directory is expected.
+
+You also need Clang 16 or newer, Make, Python 3.10 or newer and the development libraries for X11 and OpenGL. On macOS, the Xcode Command Line Tools (`xcode-select --install`) supply Clang, Make and the OpenGL, Cocoa and CoreAudio frameworks; no X11 packages are needed. On Ubuntu the following packages also provide the headless test tools.
 
 ```sh
 sudo apt-get install build-essential clang python3 git libx11-dev libxrandr-dev \
@@ -136,6 +140,6 @@ The tests exercise selected behaviors. Linking every function does not establish
 - [src](src) contains the Blood implementation and the generated `Backend` service.
 - [native](native) contains the C adapters and accessors for state shared with upstream code. The Makefile deliberately omits `rshapes.c` and disables the C camera system.
 - [tools/generate.py](tools/generate.py) reads the headers, runs the Clang preprocessor, detects handwritten implementations and emits the ABI, constants, wrappers, layout tests, package manifest and API index. Foreign declarations are grouped by subsystem in the `tools/*.in` files. Run `make generate` after changing those declarations or porting another function. Regeneration leaves handwritten modules alone.
-- [tools/verify_safety.py](tools/verify_safety.py), [tools/verify_surface.py](tools/verify_surface.py) and [tools/compare.py](tools/compare.py) build temporary test packages under `build`. The C comparison code is excluded from the shipped backend.
+- [tools/verify_safety.py](tools/verify_safety.py), [tools/verify_surface.py](tools/verify_surface.py) and [tools/compare.py](tools/compare.py) use [tools/verification.py](tools/verification.py) to build temporary packages under `build` with the workspace toolchain. The C comparison code is excluded from the shipped backend.
 
 This is an altered source port of raylib by Ramon Santamaria and contributors. See the [zlib license](LICENSE). Third-party libraries in the selected raylib checkout retain their own notices.
