@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Check the capability boundary and exercise ownership errors in a real client."""
-from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+from verification import ROOT, verification_project
+
 SOURCES = ROOT / "src"
 
 
@@ -67,15 +66,10 @@ REFUSALS = [
 
 
 def check_clients():
-    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
-        work = Path(directory)
-        shutil.copytree(SOURCES, work / "src", ignore=shutil.ignore_patterns("*_tests.blood"))
-        shutil.copy(ROOT / "package.blood", work)
+    with verification_project() as (work, env):
         shutil.copy(ROOT / "workspace.blood", work)
         (work / "examples/src").mkdir(parents=True)
         shutil.copy(ROOT / "examples/package.blood", work / "examples")
-        (work / "build").mkdir()
-        shutil.copy(ROOT / "build/libraylib_backend.a", work / "build")
         entry = work / "examples/src/client.blood"
 
         def client(body):
@@ -87,10 +81,10 @@ def check_clients():
         assert raylib.color_is_equal(raylib.get_image_color(image, 0, 0), raylib.BLUE)
         raylib.unload_image(move image)
         """)
-        subprocess.run(["blood", "run", "examples.main"], cwd=work, check=True)
+        subprocess.run(["blood", "run", "examples.main"], cwd=work, env=env, check=True)
         for label, reason, body in REFUSALS:
             client(body)
-            result = subprocess.run(["blood", "check"], cwd=work, stdout=subprocess.PIPE,
+            result = subprocess.run(["blood", "check"], cwd=work, env=env, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True)
             if result.returncode == 0 or f"rejected {reason}" not in result.stdout:
                 raise SystemExit(f"Expected {reason} for {label}\n{result.stdout}")
