@@ -23,9 +23,9 @@ The backend provides platform initialization and callbacks, some window operatio
 
 Run `make gallery` to open the six interactive examples. Use the arrow keys and Enter, click a thumbnail, or press 1 through 6. Escape returns to the gallery. The [example guide](examples/README.md) includes controls, source, full-size screenshots, videos and instructions for network play.
 
-The [workspace](workspace.blood) pins [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23). If you already use Blood, run `blood toolchain install 0.0.23` to install it alongside your default compiler. Run `blood --version` in this directory to confirm the selection.
+The [workspace](workspace.blood) pins [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25). If you already use Blood, run `blood toolchain install 0.0.25` to install it alongside your default compiler. Run `blood --version` in this directory to confirm the selection.
 
-Blood 0.0.23 rebuilds the workspace store in your user cache. On an existing checkout, a warning about ignoring the old `.blood/` directory is expected.
+Blood 0.0.25 keeps the workspace store in your user cache. On an existing checkout, a warning about ignoring the old `.blood/` directory is expected.
 
 You also need Clang 16 or newer, Make, Python 3.10 or newer and the development libraries for X11 and OpenGL. On macOS, the Xcode Command Line Tools (`xcode-select --install`) supply Clang, Make and the OpenGL, Cocoa and CoreAudio frameworks; no X11 packages are needed. On Ubuntu the following packages also provide the headless test tools.
 

@@ -18,7 +18,7 @@ def verification_project():
         info = subprocess.check_output(["blood", "--json", "--version"], cwd=ROOT)
         env["BLOOD_TOOLCHAIN"] = json.loads(info)["version"]
 
-    # Blood 0.0.23 requires the store outside the checkout. Give each temporary
+    # Blood 0.0.23 and newer require the store outside the checkout. Give each temporary
     # project a disposable store so each run doesn't leave a new cache.
     with (
         tempfile.TemporaryDirectory(dir=ROOT / "build") as directory,
